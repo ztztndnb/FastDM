@@ -19,6 +19,7 @@
                     <Button Content="🗑 删除" Style="{StaticResource ToolbarButtonStyle}" Click="DeleteSelected_Click"/>
                     <Separator Margin="4,2,10,2"/>
                     <Button Content="⚙ 设置（代理 / 接管）" Style="{StaticResource ToolbarButtonStyle}" Click="OpenSettings_Click"/>
+                    <Button x:Name="CheckUpdateButton" Content="🔄 检查更新" Style="{StaticResource ToolbarButtonStyle}" Click="CheckUpdate_Click"/>
                 </StackPanel>
 
                 <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">

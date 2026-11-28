@@ -28,6 +28,7 @@ internal static class Program
             ("AutoReconnectOnMidStreamDrop", TestAutoReconnectOnDrop),
             ("BridgeServerAndHeaderForwarding", TestBridgeServerAndHeaders),
             ("FileNameResolutionAndDedup", TestFileNameResolutionAndDedup),
+            ("GitHubUpdateChecker", TestGitHubUpdateChecker),
         };
 
         int passed = 0;
@@ -383,6 +384,68 @@ internal static class Program
         {
             Directory.Delete(tmpDir, true);
         }
+    }
+
+    private static async Task TestGitHubUpdateChecker()
+    {
+        // 1. 版本号比较规则校验
+        Assert(UpdateChecker.CompareVersions("1.0.2.261128", "1.0.1.261128") > 0, "Expected 1.0.2 > 1.0.1");
+        Assert(UpdateChecker.CompareVersions("1.0.1.261129", "1.0.1.261128") > 0, "Expected newer date > older date");
+        Assert(UpdateChecker.CompareVersions("v1.0.1.261128", "1.0.1.261128") == 0, "Expected equal ignoring v prefix");
+        Assert(UpdateChecker.CompareVersions("1.0.0.261128", "1.0.1.261128") < 0, "Expected 1.0.0 < 1.0.1");
+
+        // 2. 本地模拟 GitHub Releases API 响应
+        int port = GetFreePort();
+        using var mockApi = new HttpListener();
+        mockApi.Prefixes.Add($"http://127.0.0.1:{port}/");
+        mockApi.Start();
+
+        var serveTask = Task.Run(async () =>
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                var ctx = await mockApi.GetContextAsync();
+                var json = JsonSerializer.Serialize(new
+                {
+                    tag_name = "v1.0.5.261130",
+                    html_url = "https://github.com/ztztndnb/FastDM/releases/tag/v1.0.5.261130",
+                    body = "修复若干问题并新增检查更新功能",
+                    assets = new[]
+                    {
+                        new
+                        {
+                            name = "FastDM-Setup-1.0.5.261130.exe",
+                            browser_download_url = "https://github.com/ztztndnb/FastDM/releases/download/v1.0.5.261130/FastDM-Setup-1.0.5.261130.exe"
+                        }
+                    }
+                });
+                var bytes = Encoding.UTF8.GetBytes(json);
+                ctx.Response.StatusCode = 200;
+                ctx.Response.ContentType = "application/json";
+                ctx.Response.ContentLength64 = bytes.Length;
+                await ctx.Response.OutputStream.WriteAsync(bytes);
+                ctx.Response.Close();
+            }
+        });
+
+        var checker = new UpdateChecker();
+        var apiUrl = $"http://127.0.0.1:{port}/repos/ztztndnb/FastDM/releases/latest";
+
+        var newer = await checker.CheckLatestReleaseAsync(
+            noProxy: true,
+            currentVersionOverride: "1.0.1.261128",
+            apiUrl: apiUrl);
+        Assert(newer.HasUpdate, "Expected HasUpdate == true");
+        Assert(newer.LatestVersion == "1.0.5.261130", $"Unexpected LatestVersion: {newer.LatestVersion}");
+        Assert(newer.AssetFileName == "FastDM-Setup-1.0.5.261130.exe", "Expected installer asset");
+
+        var same = await checker.CheckLatestReleaseAsync(
+            noProxy: true,
+            currentVersionOverride: "1.0.5.261130",
+            apiUrl: apiUrl);
+        Assert(!same.HasUpdate, "Expected HasUpdate == false when already latest");
+
+        await serveTask;
     }
 
     private static string CreateTempDir()

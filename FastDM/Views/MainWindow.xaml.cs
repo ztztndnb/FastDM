@@ -24,6 +24,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        Title = $"FastDM v{UpdateChecker.CurrentVersion} - 高性能多线程下载器 (IDM 风格)";
 
         _manager = new DownloadManager();
         _manager.LogReceived += msg => Dispatcher.BeginInvoke(() => AppendLog(msg));
@@ -382,6 +383,83 @@ public partial class MainWindow : Window
             _manager.UpdateSettings(dlg.UpdatedSettings);
             RefreshSettingsBadges();
             ApplyBridgeSetting();
+        }
+    }
+
+    private async void CheckUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        CheckUpdateButton.IsEnabled = false;
+        CheckUpdateButton.Content = "🔄 检查中...";
+        AppendLog("正在检查 GitHub 最新发行版...");
+
+        try
+        {
+            var checker = new UpdateChecker();
+            var result = await checker.CheckLatestReleaseAsync(
+                proxyAddress: _manager.Settings.GetProxyAddress());
+
+            if (result.HasUpdate)
+            {
+                AppendLog($"发现新版本 v{result.LatestVersion}（当前 v{result.CurrentVersion}）");
+                var notesPreview = string.IsNullOrWhiteSpace(result.ReleaseNotes)
+                    ? "（无更新说明）"
+                    : (result.ReleaseNotes.Length > 300 ? result.ReleaseNotes[..300] + "..." : result.ReleaseNotes);
+
+                var actionHint = !string.IsNullOrWhiteSpace(result.AssetDownloadUrl)
+                    ? "是否立即使用 FastDM 下载新版安装程序？"
+                    : "是否在浏览器中打开发行版页面？";
+
+                var choice = MessageBox.Show(
+                    $"发现 GitHub 新发行版！\n\n" +
+                    $"当前版本：v{result.CurrentVersion}\n" +
+                    $"最新版本：v{result.LatestVersion}\n\n" +
+                    $"更新说明：\n{notesPreview}\n\n" +
+                    actionHint,
+                    "发现新版本",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Information);
+
+                if (choice == MessageBoxResult.Yes)
+                {
+                    if (!string.IsNullOrWhiteSpace(result.AssetDownloadUrl))
+                    {
+                        var item = _manager.AddTask(
+                            url: result.AssetDownloadUrl,
+                            saveDirectory: _manager.Settings.DefaultSaveDirectory,
+                            fileName: result.AssetFileName,
+                            threadCount: _manager.Settings.DefaultThreads,
+                            autoStart: true);
+                        TaskGrid.SelectedItem = item;
+                    }
+                    else
+                    {
+                        Process.Start(new ProcessStartInfo(result.ReleaseUrl) { UseShellExecute = true });
+                    }
+                }
+            }
+            else
+            {
+                AppendLog($"当前已是最新版本 v{result.CurrentVersion}。");
+                MessageBox.Show(
+                    $"当前已是最新版本（v{result.CurrentVersion}）。",
+                    "检查更新",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"检查更新失败：{ex.Message}");
+            MessageBox.Show(
+                $"检查 GitHub 更新失败：\n{ex.Message}\n\n提示：如网络受限，可在“设置”中配置代理端口后重试。",
+                "检查更新失败",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
+        finally
+        {
+            CheckUpdateButton.Content = "🔄 检查更新";
+            CheckUpdateButton.IsEnabled = true;
         }
     }
 
