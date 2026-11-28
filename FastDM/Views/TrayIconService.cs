@@ -24,7 +24,7 @@ public sealed class TrayIconService : IDisposable
 
     public TrayIconService()
     {
-        (_icon, _hIcon) = CreateTrayIcon();
+        (_icon, _hIcon) = LoadAppIconOrFallback();
 
         var menu = new WinForms.ContextMenuStrip();
 
@@ -92,6 +92,25 @@ public sealed class TrayIconService : IDisposable
     {
         if (_disposed) return;
         _notifyIcon.ShowBalloonTip(timeoutMs, title, message, WinForms.ToolTipIcon.Info);
+    }
+
+    private static (Drawing.Icon Icon, IntPtr Handle) LoadAppIconOrFallback()
+    {
+        try
+        {
+            var streamInfo = System.Windows.Application.GetResourceStream(
+                new Uri("pack://application:,,,/Assets/app.ico", UriKind.Absolute));
+            if (streamInfo?.Stream is not null)
+            {
+                using var stream = streamInfo.Stream;
+                return (new Drawing.Icon(stream, 32, 32), IntPtr.Zero);
+            }
+        }
+        catch
+        {
+            // 回退到代码绘制图标
+        }
+        return CreateTrayIcon();
     }
 
     private static (Drawing.Icon Icon, IntPtr Handle) CreateTrayIcon()

@@ -3,6 +3,10 @@
   "name": "FastDM 浏览器下载接管插件",
   "version": "1.0.0",
   "description": "自动拦截 Chrome/Edge 浏览器下载并交由本地高性能 C# 多线程下载器 FastDM 接管",
+  "icons": {
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
   "permissions": [
     "downloads",
     "cookies",
@@ -17,6 +21,10 @@
   },
   "action": {
     "default_title": "FastDM 浏览器下载接管",
-    "default_popup": "popup.html"
+    "default_popup": "popup.html",
+    "default_icon": {
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
   }
 }

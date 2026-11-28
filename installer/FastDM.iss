@@ -1,6 +1,6 @@
 ; FastDM Inno Setup 6 安装包脚本
 #define MyAppName "FastDM"
-#define MyAppVersion "1.0.2.261128"
+#define MyAppVersion "1.0.3.261128"
 #define MyAppPublisher "FastDM"
 #define MyAppURL "https://github.com/ztztndnb/FastDM"
 #define MyAppExeName "FastDM.exe"
@@ -12,7 +12,7 @@
   #define OutputDirPath "..\dist"
 #endif
 #ifndef OutputName
-  #define OutputName "FastDM-Setup-1.0.2.261128"
+  #define OutputName "FastDM-Setup-1.0.3.261128"
 #endif
 
 [Setup]
@@ -29,6 +29,7 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir={#OutputDirPath}
 OutputBaseFilename={#OutputName}
+SetupIconFile=..\FastDM\Assets\app.ico
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern

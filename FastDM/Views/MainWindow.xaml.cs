@@ -42,7 +42,7 @@ public partial class MainWindow : Window
                 Dispatcher.BeginInvoke(() =>
                 {
                     if (!IsVisible || WindowState == WindowState.Minimized)
-                        _trayIcon.ShowBalloon("FastDM 下载完成", task.FileName);
+                        _trayIcon?.ShowBalloon("FastDM 下载完成", task.FileName);
                 });
             }
         };

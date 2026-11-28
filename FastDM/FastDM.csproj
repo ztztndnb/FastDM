@@ -7,15 +7,17 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <AssemblyName>FastDM</AssemblyName>
     <RootNamespace>FastDM</RootNamespace>
-    <Version>1.0.2</Version>
-    <InformationalVersion>1.0.2.261128</InformationalVersion>
+    <Version>1.0.3</Version>
+    <InformationalVersion>1.0.3.261128</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Description>IDM-style High-Performance Multi-Threaded Download Manager</Description>
   </PropertyGroup>
 
   <ItemGroup>
+    <Resource Include="Assets\app.ico" />
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />
   </ItemGroup>
