@@ -32,6 +32,20 @@ FastDM\bin\Release\net10.0-windows\FastDM.exe
 2. 在 Chrome 打开 `chrome://extensions/`（或 Edge 打开 `edge://extensions/`），开启 **开发者模式**。
 3. 点击 **加载已解压的扩展程序**，选择 `FastDM\browser_extension` 文件夹即可。
 
+## 打包 Windows 安装程序
+
+需要安装 [Inno Setup 6](https://jrsoftware.org/isinfo.php)（可用 `winget install -e --id JRSoftware.InnoSetup --scope user` 一键安装），然后运行：
+
+```powershell
+# 轻量安装包（约 1 MB，需本机已有 .NET 10 Desktop Runtime）
+powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1
+
+# 独立安装包（内置 .NET 运行时，可在任意 Win10/11 电脑直接安装运行）
+powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1 -SelfContained
+```
+
+生成的安装程序位于 `dist\FastDM-Setup-1.0.0.exe`，支持桌面快捷方式、开机自启、附带浏览器接管插件目录以及 Windows 控制面板标准卸载。
+
 ## 运行自动化测试
 
 ```bash
