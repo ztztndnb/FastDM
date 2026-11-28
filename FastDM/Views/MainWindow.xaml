@@ -76,9 +76,17 @@
                     <RowDefinition Height="210" MinHeight="140"/>
                 </Grid.RowDefinitions>
 
-                <!-- 任务 DataGrid -->
+                <!-- 任务列表（含顶部搜索框 + DataGrid） -->
                 <Border Grid.Row="0" Background="White" BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="1" CornerRadius="6" Padding="1">
-                    <DataGrid x:Name="TaskGrid"
+                    <DockPanel>
+                        <Border DockPanel.Dock="Top" Background="#FAFBFC" BorderBrush="#ECEFF1" BorderThickness="0,0,0,1" Padding="8,6">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Left" Text="🔍 搜索：" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,6,0"/>
+                                <Button DockPanel.Dock="Right" Content="清空" Padding="8,2" Margin="6,0,0,0" FontSize="11.5" Click="ClearSearch_Click"/>
+                                <TextBox x:Name="SearchBox" Padding="6,3" FontSize="12.5" ToolTip="按文件名、下载链接或状态即时筛选" TextChanged="SearchBox_TextChanged"/>
+                            </DockPanel>
+                        </Border>
+                        <DataGrid x:Name="TaskGrid"
                               AutoGenerateColumns="False"
                               IsReadOnly="True"
                               SelectionMode="Extended"
@@ -98,6 +106,7 @@
                                 <Separator/>
                                 <MenuItem Header="📄 打开文件" Click="OpenFile_Click"/>
                                 <MenuItem Header="📁 打开所在文件夹" Click="OpenFolder_Click"/>
+                                <MenuItem Header="🔐 校验文件哈希 (MD5 / SHA-256)" Click="VerifyHash_Click"/>
                                 <MenuItem Header="🔗 复制下载链接" Click="CopyUrl_Click"/>
                                 <Separator/>
                                 <MenuItem Header="🗑 从列表删除" Click="DeleteSelected_Click"/>
@@ -124,6 +133,7 @@
                             <DataGridTextColumn Header="线程" Binding="{Binding ThreadCount}" Width="50"/>
                         </DataGrid.Columns>
                     </DataGrid>
+                    </DockPanel>
                 </Border>
 
                 <GridSplitter Grid.Row="1" Height="6" HorizontalAlignment="Stretch" Background="Transparent"/>
@@ -165,6 +175,22 @@
                                         <DataGridTextColumn Header="状态" Binding="{Binding Status}" Width="*"/>
                                     </DataGrid.Columns>
                                 </DataGrid>
+                            </Grid>
+                        </TabItem>
+
+                        <TabItem Header="📈 实时速度曲线">
+                            <Grid Margin="4">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <DockPanel Grid.Row="0" Margin="0,0,0,4">
+                                    <TextBlock x:Name="SpeedChartInfoText" Text="最近 60 秒总下载速度趋势（峰值: 0 B/s）" FontSize="12" Foreground="{StaticResource TextMutedBrush}" DockPanel.Dock="Left"/>
+                                    <TextBlock x:Name="SpeedChartCurrentText" Text="当前: 0 B/s" FontSize="12" FontWeight="SemiBold" Foreground="#1976D2" DockPanel.Dock="Right"/>
+                                </DockPanel>
+                                <Border Grid.Row="1" BorderBrush="#CFD8DC" BorderThickness="1" CornerRadius="4" Background="#FAFCFF">
+                                    <Canvas x:Name="SpeedChartCanvas" SizeChanged="SpeedChartCanvas_SizeChanged" ClipToBounds="True"/>
+                                </Border>
                             </Grid>
                         </TabItem>
 

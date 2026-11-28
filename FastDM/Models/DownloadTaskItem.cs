@@ -33,6 +33,7 @@ public sealed class DownloadTaskItem : INotifyPropertyChanged
     public string SaveDirectory { get; set; } = string.Empty;
     public int ThreadCount { get; set; } = 8;
     public bool AutoDetectFileName { get; set; }
+    public bool OrganizeByCategory { get; set; }
     public Dictionary<string, string> ExtraHeaders { get; set; } = new();
     public string? ETag { get; set; }
     public string? LastModified { get; set; }

@@ -29,6 +29,10 @@ internal static class Program
             ("BridgeServerAndHeaderForwarding", TestBridgeServerAndHeaders),
             ("FileNameResolutionAndDedup", TestFileNameResolutionAndDedup),
             ("GitHubUpdateChecker", TestGitHubUpdateChecker),
+            ("DynamicSegmentationWorkStealing", TestDynamicSegmentationWorkStealing),
+            ("FileHashServiceVerification", TestFileHashServiceVerification),
+            ("CategorySubfolderOrganization", TestCategorySubfolderOrganization),
+            ("DuplicateUrlDetection", TestDuplicateUrlDetection),
         };
 
         int passed = 0;
@@ -448,6 +452,119 @@ internal static class Program
         await serveTask;
     }
 
+    private static async Task TestDynamicSegmentationWorkStealing()
+    {
+        // 让第 1 个分块（start == 0）明显变慢，迫使其他空闲线程触发动态分段抢活
+        using var server = new LocalTestServer(
+            Payload,
+            supportRange: true,
+            slowFirstRangeDelayMs: 60);
+        var tmpDir = CreateTempDir();
+        try
+        {
+            var task = new DownloadTaskItem
+            {
+                Url = $"{server.BaseUrl}/files/dynamic.bin",
+                SaveDirectory = tmpDir,
+                FileName = "dynamic.bin",
+                ThreadCount = 4
+            };
+
+            var logs = new ConcurrentBag<string>();
+            var engine = new DownloadEngine();
+            await engine.DownloadAsync(
+                task,
+                new EngineOptions(NoProxy: true, BufferSize: 16 * 1024, MinDynamicSplitBytes: 64 * 1024),
+                null,
+                onLog: msg => logs.Add(msg),
+                null,
+                CancellationToken.None);
+
+            Assert(task.Status == DownloadStatus.Completed, $"Expected Completed, got {task.Status}");
+            Assert(task.Chunks.Count > 4, $"Expected dynamic split to create >4 chunks, got {task.Chunks.Count}");
+            Assert(logs.Any(l => l.Contains("动态分段")), "Expected dynamic segmentation log");
+            var actual = await File.ReadAllBytesAsync(task.FullPath);
+            Assert(Sha256(actual) == ExpectedHash, "SHA-256 mismatch after dynamic segmentation");
+        }
+        finally
+        {
+            Directory.Delete(tmpDir, true);
+        }
+    }
+
+    private static async Task TestFileHashServiceVerification()
+    {
+        var tmpDir = CreateTempDir();
+        try
+        {
+            var path = Path.Combine(tmpDir, "hash_sample.bin");
+            await File.WriteAllBytesAsync(path, Payload);
+
+            var result = await FileHashService.ComputeAsync(path);
+            var expectedMd5 = Convert.ToHexString(MD5.HashData(Payload)).ToLowerInvariant();
+            Assert(result.Md5 == expectedMd5, "MD5 mismatch");
+            Assert(result.Sha256 == ExpectedHash.ToLowerInvariant(), "SHA-256 mismatch");
+            Assert(FileHashService.VerifyExpectedHash(result, expectedMd5.ToUpperInvariant()) == true, "Expected MD5 match");
+            Assert(FileHashService.VerifyExpectedHash(result, ExpectedHash) == true, "Expected SHA-256 match");
+            Assert(FileHashService.VerifyExpectedHash(result, "00000000000000000000000000000000") == false, "Expected mismatch");
+        }
+        finally
+        {
+            Directory.Delete(tmpDir, true);
+        }
+    }
+
+    private static async Task TestCategorySubfolderOrganization()
+    {
+        using var server = new LocalTestServer(
+            Payload,
+            supportRange: true,
+            contentDisposition: "attachment; filename=\"archive_pkg.zip\"");
+        var tmpDir = CreateTempDir();
+        try
+        {
+            var task = new DownloadTaskItem
+            {
+                Url = $"{server.BaseUrl}/api/get?id=100",
+                SaveDirectory = tmpDir,
+                FileName = "get",
+                AutoDetectFileName = true,
+                OrganizeByCategory = true,
+                ThreadCount = 4
+            };
+            var engine = new DownloadEngine();
+            await engine.DownloadAsync(task, new EngineOptions(NoProxy: true), null, null, null, CancellationToken.None);
+
+            var expectedPath = Path.Combine(tmpDir, "Compressed", "archive_pkg.zip");
+            Assert(File.Exists(expectedPath), $"Expected file in Compressed subfolder: {expectedPath}");
+            Assert(task.FullPath == expectedPath, $"Unexpected task.FullPath: {task.FullPath}");
+        }
+        finally
+        {
+            Directory.Delete(tmpDir, true);
+        }
+    }
+
+    private static Task TestDuplicateUrlDetection()
+    {
+        var tmpDir = CreateTempDir();
+        try
+        {
+            var mgr = new DownloadManager(
+                new AppSettings { DefaultSaveDirectory = tmpDir },
+                Path.Combine(tmpDir, "tasks.json"));
+            var added = mgr.AddTask("https://example.com/pkg.zip", autoStart: false);
+            var found = mgr.FindDuplicateTask("HTTPS://EXAMPLE.COM/pkg.zip");
+            Assert(found is not null && found.Id == added.Id, "Expected duplicate task to be detected");
+            Assert(mgr.FindDuplicateTask("https://example.com/other.zip") is null, "Expected non-duplicate to return null");
+            return Task.CompletedTask;
+        }
+        finally
+        {
+            Directory.Delete(tmpDir, true);
+        }
+    }
+
     private static string CreateTempDir()
     {
         var dir = Path.Combine(Path.GetTempPath(), "FastDM_Test_" + Guid.NewGuid().ToString("N"));
@@ -461,6 +578,7 @@ internal static class Program
         private readonly byte[] _payload;
         private readonly bool _supportRange;
         private readonly int _chunkDelayMs;
+        private readonly int _slowFirstRangeDelayMs;
         private readonly bool _dropFirstLargeRangeOnce;
         private readonly string? _contentDisposition;
         private int _droppedFlag;
@@ -475,13 +593,15 @@ internal static class Program
             bool supportRange,
             int chunkDelayMs = 0,
             bool dropFirstLargeRangeOnce = false,
-            string? contentDisposition = null)
+            string? contentDisposition = null,
+            int slowFirstRangeDelayMs = 0)
         {
             _payload = payload;
             _supportRange = supportRange;
             _chunkDelayMs = chunkDelayMs;
             _dropFirstLargeRangeOnce = dropFirstLargeRangeOnce;
             _contentDisposition = contentDisposition;
+            _slowFirstRangeDelayMs = slowFirstRangeDelayMs;
 
             int port = GetFreePort();
             BaseUrl = $"http://127.0.0.1:{port}";
@@ -551,15 +671,19 @@ internal static class Program
                             return;
                         }
 
-                        if (_chunkDelayMs > 0)
+                        int effectiveDelay = _chunkDelayMs;
+                        if (_slowFirstRangeDelayMs > 0 && start == 0)
+                            effectiveDelay = _slowFirstRangeDelayMs;
+
+                        if (effectiveDelay > 0)
                         {
-                            int step = 32 * 1024;
+                            int step = 16 * 1024;
                             for (int off = 0; off < length; off += step)
                             {
                                 int count = Math.Min(step, length - off);
                                 await resp.OutputStream.WriteAsync(_payload.AsMemory((int)start + off, count));
                                 await resp.OutputStream.FlushAsync();
-                                await Task.Delay(_chunkDelayMs);
+                                await Task.Delay(effectiveDelay);
                             }
                         }
                         else

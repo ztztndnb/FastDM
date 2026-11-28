@@ -1,16 +1,87 @@
 const DEFAULT_SETTINGS = {
   enabled: true,
   bridgePort: 16888,
-  minSizeMb: 0
+  minSizeMb: 0,
+  altBypassEnabled: true,
+  extWhitelist: "",
+  extBlacklist: "html,htm,torrent",
+  siteWhitelist: "",
+  siteBlacklist: ""
 };
+
+let bypassUntil = 0;
+
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg && msg.type === "BYPASS_ONCE") {
+    bypassUntil = Date.now() + 3000;
+  }
+});
 
 async function getSettings() {
   const stored = await chrome.storage.local.get(DEFAULT_SETTINGS);
   return {
     enabled: Boolean(stored.enabled),
     bridgePort: Number(stored.bridgePort) || DEFAULT_SETTINGS.bridgePort,
-    minSizeMb: Number(stored.minSizeMb) || 0
+    minSizeMb: Number(stored.minSizeMb) || 0,
+    altBypassEnabled: stored.altBypassEnabled !== false,
+    extWhitelist: String(stored.extWhitelist || ""),
+    extBlacklist: String(stored.extBlacklist || ""),
+    siteWhitelist: String(stored.siteWhitelist || ""),
+    siteBlacklist: String(stored.siteBlacklist || "")
   };
+}
+
+function parseList(raw) {
+  return String(raw || "")
+    .split(/[,;\n\r\s]+/)
+    .map((s) => s.trim().toLowerCase().replace(/^\.+/, ""))
+    .filter(Boolean);
+}
+
+function getExtensionFromNameOrUrl(filename, url) {
+  const cleanName = (filename || "").split(/[\\/]/).pop() || "";
+  let candidate = cleanName;
+  if (!candidate || !candidate.includes(".")) {
+    try {
+      const u = new URL(url);
+      candidate = decodeURIComponent(u.pathname.split("/").pop() || "");
+    } catch (_e) {
+      candidate = "";
+    }
+  }
+  const idx = candidate.lastIndexOf(".");
+  if (idx <= 0 || idx === candidate.length - 1) return "";
+  return candidate.slice(idx + 1).toLowerCase();
+}
+
+function hostMatchesList(hostname, list) {
+  if (!hostname || list.length === 0) return false;
+  const h = hostname.toLowerCase();
+  return list.some((rule) => h === rule || h.endsWith("." + rule));
+}
+
+function shouldTakeOver(url, filename, settings) {
+  let hostname = "";
+  try {
+    hostname = new URL(url).hostname.toLowerCase();
+  } catch (_e) {
+    return false;
+  }
+
+  const siteBlack = parseList(settings.siteBlacklist);
+  if (hostMatchesList(hostname, siteBlack)) return false;
+
+  const siteWhite = parseList(settings.siteWhitelist);
+  if (siteWhite.length > 0 && !hostMatchesList(hostname, siteWhite)) return false;
+
+  const ext = getExtensionFromNameOrUrl(filename, url);
+  const extBlack = parseList(settings.extBlacklist);
+  if (ext && extBlack.includes(ext)) return false;
+
+  const extWhite = parseList(settings.extWhitelist);
+  if (extWhite.length > 0 && (!ext || !extWhite.includes(ext))) return false;
+
+  return true;
 }
 
 async function getCookieHeader(url) {
@@ -57,6 +128,13 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
         return;
       }
 
+      // Alt + 点击临时绕过接管
+      if (settings.altBypassEnabled && Date.now() <= bypassUntil) {
+        bypassUntil = 0;
+        suggest();
+        return;
+      }
+
       const url = item.finalUrl || item.url;
       if (!isHttpUrl(url)) {
         suggest();
@@ -73,9 +151,13 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
         return;
       }
 
-      const cookies = await getCookieHeader(url);
       const filename = item.filename ? item.filename.split(/[\\/]/).pop() : "";
+      if (!shouldTakeOver(url, filename, settings)) {
+        suggest();
+        return;
+      }
 
+      const cookies = await getCookieHeader(url);
       const accepted = await sendToFastDM(
         {
           url,
@@ -95,12 +177,10 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
         suggest();
       }
     } catch (_err) {
-      // 本地 FastDM 未启动时自动回退到浏览器自带下载
       try { suggest(); } catch (_e) {}
     }
   })();
 
-  // 返回 true 表示异步调用 suggest()
   return true;
 });
 

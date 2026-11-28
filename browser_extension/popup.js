@@ -1,8 +1,22 @@
-const DEFAULT_SETTINGS = { enabled: true, bridgePort: 16888, minSizeMb: 0 };
+const DEFAULT_SETTINGS = {
+  enabled: true,
+  bridgePort: 16888,
+  minSizeMb: 0,
+  altBypassEnabled: true,
+  extWhitelist: "",
+  extBlacklist: "html,htm,torrent",
+  siteWhitelist: "",
+  siteBlacklist: ""
+};
 
 const enabledEl = document.getElementById("enabled");
+const altBypassEl = document.getElementById("altBypass");
 const portEl = document.getElementById("bridgePort");
 const minSizeEl = document.getElementById("minSizeMb");
+const extWhiteEl = document.getElementById("extWhitelist");
+const extBlackEl = document.getElementById("extBlacklist");
+const siteWhiteEl = document.getElementById("siteWhitelist");
+const siteBlackEl = document.getElementById("siteBlacklist");
 const statusBox = document.getElementById("statusBox");
 const saveBtn = document.getElementById("saveBtn");
 const pingBtn = document.getElementById("pingBtn");
@@ -34,8 +48,13 @@ async function checkConnection(port) {
 async function init() {
   const stored = await chrome.storage.local.get(DEFAULT_SETTINGS);
   enabledEl.checked = Boolean(stored.enabled);
+  altBypassEl.checked = stored.altBypassEnabled !== false;
   portEl.value = String(stored.bridgePort || DEFAULT_SETTINGS.bridgePort);
   minSizeEl.value = String(stored.minSizeMb || 0);
+  extWhiteEl.value = String(stored.extWhitelist || "");
+  extBlackEl.value = String(stored.extBlacklist || "");
+  siteWhiteEl.value = String(stored.siteWhitelist || "");
+  siteBlackEl.value = String(stored.siteBlacklist || "");
   await checkConnection(Number(portEl.value) || DEFAULT_SETTINGS.bridgePort);
 }
 
@@ -44,7 +63,16 @@ saveBtn.addEventListener("click", async () => {
   const minSizeMb = Math.max(0, Number(minSizeEl.value) || 0);
   portEl.value = String(bridgePort);
   minSizeEl.value = String(minSizeMb);
-  await chrome.storage.local.set({ enabled: enabledEl.checked, bridgePort, minSizeMb });
+  await chrome.storage.local.set({
+    enabled: enabledEl.checked,
+    altBypassEnabled: altBypassEl.checked,
+    bridgePort,
+    minSizeMb,
+    extWhitelist: extWhiteEl.value.trim(),
+    extBlacklist: extBlackEl.value.trim(),
+    siteWhitelist: siteWhiteEl.value.trim(),
+    siteBlacklist: siteBlackEl.value.trim()
+  });
   await checkConnection(bridgePort);
 });
 

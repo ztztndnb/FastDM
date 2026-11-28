@@ -1,0 +1,49 @@
+<Window x:Class="FastDM.Views.HashVerifyWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="文件哈希校验 (MD5 / SHA-256)"
+        Icon="pack://application:,,,/Assets/app.ico"
+        Height="340" Width="620"
+        ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner"
+        Background="#F8FAFC">
+
+    <DockPanel Margin="16">
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button Content="关闭" Style="{StaticResource ToolbarButtonStyle}" Width="88" Margin="0" IsCancel="True"/>
+        </StackPanel>
+
+        <StackPanel>
+            <TextBlock x:Name="FileInfoText" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis" Margin="0,0,0,8"/>
+
+            <ProgressBar x:Name="HashProgressBar" Minimum="0" Maximum="100" Height="10" Margin="0,0,0,10" Foreground="#1976D2"/>
+
+            <Grid Margin="0,0,0,8">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="70"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <TextBlock Grid.Row="0" Grid.Column="0" Text="MD5：" VerticalAlignment="Center" Margin="0,4"/>
+                <TextBox x:Name="Md5Box" Grid.Row="0" Grid.Column="1" IsReadOnly="True" FontFamily="Consolas" Padding="6,4" Margin="0,4,6,4" Text="计算中..."/>
+                <Button Grid.Row="0" Grid.Column="2" Content="复制" Padding="10,4" Margin="0,4" Click="CopyMd5_Click"/>
+
+                <TextBlock Grid.Row="1" Grid.Column="0" Text="SHA-256：" VerticalAlignment="Center" Margin="0,4"/>
+                <TextBox x:Name="Sha256Box" Grid.Row="1" Grid.Column="1" IsReadOnly="True" FontFamily="Consolas" Padding="6,4" Margin="0,4,6,4" Text="计算中..."/>
+                <Button Grid.Row="1" Grid.Column="2" Content="复制" Padding="10,4" Margin="0,4" Click="CopySha256_Click"/>
+            </Grid>
+
+            <GroupBox Header="哈希比对（粘贴官方提供的 MD5 或 SHA-256）" Padding="10" Margin="0,4,0,0">
+                <StackPanel>
+                    <TextBox x:Name="ExpectedHashBox" FontFamily="Consolas" Padding="6,4" TextChanged="ExpectedHashBox_TextChanged"/>
+                    <TextBlock x:Name="CompareResultText" Margin="0,8,0,0" FontSize="13" FontWeight="SemiBold" Foreground="#607080" Text="等待输入期望哈希值..."/>
+                </StackPanel>
+            </GroupBox>
+        </StackPanel>
+    </DockPanel>
+</Window>

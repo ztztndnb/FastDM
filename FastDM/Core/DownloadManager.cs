@@ -28,19 +28,31 @@ public sealed class DownloadManager
 
     public int ActiveDownloadCount => _activeCts.Count;
 
+    public DownloadTaskItem? FindDuplicateTask(string url)
+    {
+        var normalized = (url ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(normalized))
+            return null;
+        return Tasks.FirstOrDefault(t => string.Equals(t.Url.Trim(), normalized, StringComparison.OrdinalIgnoreCase));
+    }
+
     public DownloadTaskItem AddTask(
         string url,
         string? saveDirectory = null,
         string? fileName = null,
         int? threadCount = null,
         Dictionary<string, string>? extraHeaders = null,
-        bool autoStart = true)
+        bool autoStart = true,
+        bool? organizeByCategory = null)
     {
-        var dir = string.IsNullOrWhiteSpace(saveDirectory) ? Settings.DefaultSaveDirectory : saveDirectory.Trim();
+        bool useDefaultDir = string.IsNullOrWhiteSpace(saveDirectory);
+        var dir = useDefaultDir ? Settings.DefaultSaveDirectory : saveDirectory!.Trim();
         bool autoDetect = string.IsNullOrWhiteSpace(fileName);
         var name = autoDetect
             ? DownloadEngine.ExtractFileName(url)
             : DownloadEngine.SanitizeFileName(fileName!);
+
+        bool shouldOrganize = organizeByCategory ?? (Settings.OrganizeByCategory && useDefaultDir);
 
         var item = new DownloadTaskItem
         {
@@ -48,6 +60,7 @@ public sealed class DownloadManager
             SaveDirectory = dir,
             FileName = name,
             AutoDetectFileName = autoDetect,
+            OrganizeByCategory = shouldOrganize,
             ThreadCount = Math.Clamp(threadCount ?? Settings.DefaultThreads, 1, 64),
             ExtraHeaders = extraHeaders is not null ? new Dictionary<string, string>(extraHeaders) : new(),
             Status = autoStart ? DownloadStatus.Queued : DownloadStatus.Paused

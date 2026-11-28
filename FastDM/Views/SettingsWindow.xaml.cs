@@ -24,7 +24,9 @@ public partial class SettingsWindow : Window
             EnableBrowserBridge = current.EnableBrowserBridge,
             BridgePort = current.BridgePort,
             AutoStartBrowserDownloads = current.AutoStartBrowserDownloads,
-            MinimizeToTrayOnClose = current.MinimizeToTrayOnClose
+            MinimizeToTrayOnClose = current.MinimizeToTrayOnClose,
+            MonitorClipboard = current.MonitorClipboard,
+            OrganizeByCategory = current.OrganizeByCategory
         };
 
         SaveDirBox.Text = current.DefaultSaveDirectory;
@@ -41,6 +43,8 @@ public partial class SettingsWindow : Window
         BridgePortBox.Text = current.BridgePort.ToString();
         AutoStartBrowserCheck.IsChecked = current.AutoStartBrowserDownloads;
         MinimizeToTrayCheck.IsChecked = current.MinimizeToTrayOnClose;
+        MonitorClipboardCheck.IsChecked = current.MonitorClipboard;
+        OrganizeByCategoryCheck.IsChecked = current.OrganizeByCategory;
 
         UpdateProxyFieldState();
     }
@@ -115,7 +119,9 @@ public partial class SettingsWindow : Window
             EnableBrowserBridge = BridgeEnableCheck.IsChecked == true,
             BridgePort = bridgePort,
             AutoStartBrowserDownloads = AutoStartBrowserCheck.IsChecked == true,
-            MinimizeToTrayOnClose = MinimizeToTrayCheck.IsChecked == true
+            MinimizeToTrayOnClose = MinimizeToTrayCheck.IsChecked == true,
+            MonitorClipboard = MonitorClipboardCheck.IsChecked == true,
+            OrganizeByCategory = OrganizeByCategoryCheck.IsChecked == true
         };
 
         DialogResult = true;

@@ -24,7 +24,8 @@ public sealed record EngineOptions(
     bool NoProxy = false,
     int MaxRetries = 5,
     int TimeoutSeconds = 30,
-    int BufferSize = 128 * 1024);
+    int BufferSize = 128 * 1024,
+    long MinDynamicSplitBytes = 512 * 1024);
 
 public sealed class DownloadEngine
 {
@@ -538,11 +539,29 @@ public sealed class DownloadEngine
             ValidateChunks(task.Chunks, probe.TotalSize);
 
         // 只有在非续传状态下，且未指定自定义文件名时，才用探测到的真实文件名（含 Content-Disposition / 重定向 / MIME）覆盖临时预览名
-        if (!canResumeExisting && (string.IsNullOrWhiteSpace(task.FileName) || task.AutoDetectFileName))
+        if (!canResumeExisting)
         {
-            task.FileName = EnsureUniqueFileName(task.SaveDirectory, probe.FileName);
-            task.AutoDetectFileName = false;
-            onProgress?.Invoke(task);
+            string resolvedName = (string.IsNullOrWhiteSpace(task.FileName) || task.AutoDetectFileName)
+                ? probe.FileName
+                : SanitizeFileName(task.FileName);
+
+            // 若启用“按分类自动分文件夹保存”，根据真实文件名归档到对应子目录
+            if (task.OrganizeByCategory)
+            {
+                var catFolder = DownloadTaskItem.ClassifyCategory(resolvedName).ToString();
+                var currentLeaf = Path.GetFileName(task.SaveDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                if (!string.Equals(currentLeaf, catFolder, StringComparison.OrdinalIgnoreCase))
+                    task.SaveDirectory = Path.Combine(task.SaveDirectory, catFolder);
+                Directory.CreateDirectory(task.SaveDirectory);
+                task.OrganizeByCategory = false;
+            }
+
+            if (string.IsNullOrWhiteSpace(task.FileName) || task.AutoDetectFileName)
+            {
+                task.FileName = EnsureUniqueFileName(task.SaveDirectory, resolvedName);
+                task.AutoDetectFileName = false;
+                onProgress?.Invoke(task);
+            }
         }
 
         task.TotalSize = probe.TotalSize;
@@ -653,23 +672,89 @@ public sealed class DownloadEngine
                 if (!canResumeExisting || RandomAccess.GetLength(fileHandle) != probe.TotalSize)
                     RandomAccess.SetLength(fileHandle, probe.TotalSize);
 
-                var pendingChunks = task.Chunks.Where(c => !c.IsCompleted).ToList();
-                var workers = pendingChunks.Select(chunk => DownloadChunkAsync(
-                    client,
-                    probe.FinalUrl,
-                    task,
-                    chunk,
-                    fileHandle,
-                    options,
-                    n =>
+                var chunkLock = new object();
+                var pendingQueue = new Queue<ChunkState>(task.Chunks.Where(c => !c.IsCompleted));
+                int workerCount = Math.Min(threads, Math.Max(1, pendingQueue.Count));
+                long minSplitBytes = Math.Max(options.MinDynamicSplitBytes, options.BufferSize * 2L);
+
+                ChunkState? TryDequeueOrSteal()
+                {
+                    lock (chunkLock)
                     {
-                        Interlocked.Add(ref totalDownloaded, n);
-                        Interlocked.Add(ref sessionDownloaded, n);
-                    },
-                    onLog,
-                    ct)).ToArray();
+                        if (pendingQueue.Count > 0)
+                            return pendingQueue.Dequeue();
+
+                        // 动态分段（尾段抢活）：找出剩余字节最多的活跃分块对半切分
+                        ChunkState? slowest = null;
+                        long maxRemaining = 0;
+                        foreach (var c in task.Chunks)
+                        {
+                            long rem = c.End - c.Current + 1;
+                            if (rem > maxRemaining)
+                            {
+                                maxRemaining = rem;
+                                slowest = c;
+                            }
+                        }
+
+                        if (slowest is null || maxRemaining < minSplitBytes)
+                            return null;
+
+                        long splitPoint = slowest.Current + (maxRemaining / 2);
+                        // 4KB 对齐，同时保证两侧均至少保留 > BufferSize 的安全区间
+                        splitPoint = (splitPoint / 4096) * 4096;
+                        if (splitPoint <= slowest.Current + options.BufferSize || splitPoint >= slowest.End)
+                            return null;
+
+                        long stolenEnd = slowest.End;
+                        slowest.End = splitPoint;
+
+                        var stolen = new ChunkState
+                        {
+                            Index = task.Chunks.Count,
+                            Start = splitPoint + 1,
+                            End = stolenEnd,
+                            Current = splitPoint + 1,
+                            Status = "动态分段"
+                        };
+                        task.Chunks.Add(stolen);
+                        onLog?.Invoke($"[{task.FileName}] 动态分段：空闲线程接管分块 #{slowest.Index + 1} 尾段 [{stolen.Start}-{stolen.End}]");
+                        return stolen;
+                    }
+                }
+
+                var workers = Enumerable.Range(0, workerCount).Select(_ => Task.Run(async () =>
+                {
+                    while (true)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var chunk = TryDequeueOrSteal();
+                        if (chunk is null)
+                            break;
+
+                        await DownloadChunkAsync(
+                            client,
+                            probe.FinalUrl,
+                            task,
+                            chunk,
+                            chunkLock,
+                            fileHandle,
+                            options,
+                            n =>
+                            {
+                                Interlocked.Add(ref totalDownloaded, n);
+                                Interlocked.Add(ref sessionDownloaded, n);
+                            },
+                            onLog,
+                            ct);
+                    }
+                }, ct)).ToArray();
 
                 await Task.WhenAll(workers);
+                lock (chunkLock)
+                {
+                    task.Chunks.Sort((a, b) => a.Start.CompareTo(b.Start));
+                }
                 RandomAccess.FlushToDisk(fileHandle);
             }
             else
@@ -750,6 +835,7 @@ public sealed class DownloadEngine
         string url,
         DownloadTaskItem task,
         ChunkState chunk,
+        object chunkLock,
         SafeFileHandle fileHandle,
         EngineOptions options,
         Action<int> onBytesWritten,
@@ -769,28 +855,66 @@ public sealed class DownloadEngine
                     using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     reqCts.CancelAfter(TimeSpan.FromSeconds(options.TimeoutSeconds));
 
-                    using var req = BuildRequest(HttpMethod.Get, url, task.ExtraHeaders, chunk.Current, chunk.End);
+                    long reqStart;
+                    long reqEnd;
+                    lock (chunkLock)
+                    {
+                        reqStart = chunk.Current;
+                        reqEnd = chunk.End;
+                    }
+                    if (reqStart > reqEnd)
+                    {
+                        chunk.Status = "完成";
+                        return;
+                    }
+
+                    using var req = BuildRequest(HttpMethod.Get, url, task.ExtraHeaders, reqStart, reqEnd);
                     using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, reqCts.Token);
 
                     if (resp.StatusCode != HttpStatusCode.PartialContent)
                         throw new IOException($"服务器未返回 206 Partial Content (状态码: {(int)resp.StatusCode})");
 
                     await using var stream = await resp.Content.ReadAsStreamAsync(reqCts.Token);
-                    while (!chunk.IsCompleted)
+                    while (true)
                     {
                         ct.ThrowIfCancellationRequested();
-                        int remaining = (int)Math.Min(buffer.Length, chunk.End - chunk.Current + 1);
+                        long cur;
+                        long end;
+                        lock (chunkLock)
+                        {
+                            cur = chunk.Current;
+                            end = chunk.End;
+                        }
+                        if (cur > end)
+                            break;
+
+                        int toRead = (int)Math.Min(buffer.Length, end - cur + 1);
 
                         using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                         readCts.CancelAfter(TimeSpan.FromSeconds(options.TimeoutSeconds));
 
-                        int read = await stream.ReadAsync(buffer.AsMemory(0, remaining), readCts.Token);
+                        int read = await stream.ReadAsync(buffer.AsMemory(0, toRead), readCts.Token);
                         if (read == 0)
                             break;
 
-                        await RandomAccess.WriteAsync(fileHandle, buffer.AsMemory(0, read), chunk.Current, ct);
-                        chunk.Current += read;
-                        onBytesWritten(read);
+                        int actualWrite;
+                        lock (chunkLock)
+                        {
+                            long latestEnd = chunk.End;
+                            if (cur > latestEnd)
+                                break;
+                            actualWrite = (int)Math.Min(read, latestEnd - cur + 1);
+                        }
+
+                        if (actualWrite <= 0)
+                            break;
+
+                        await RandomAccess.WriteAsync(fileHandle, buffer.AsMemory(0, actualWrite), cur, ct);
+                        lock (chunkLock)
+                        {
+                            chunk.Current = cur + actualWrite;
+                        }
+                        onBytesWritten(actualWrite);
                     }
 
                     if (!chunk.IsCompleted)
@@ -904,7 +1028,7 @@ public sealed class DownloadEngine
     private static bool ValidateChunks(List<ChunkState> chunks, long totalSize)
     {
         long expected = 0;
-        foreach (var c in chunks)
+        foreach (var c in chunks.OrderBy(x => x.Start))
         {
             if (c.Start != expected || c.End < c.Start)
                 return false;

@@ -21,6 +21,8 @@ public sealed class AppSettings
     public int BridgePort { get; set; } = 16888;
     public bool AutoStartBrowserDownloads { get; set; } = true;
     public bool MinimizeToTrayOnClose { get; set; } = true;
+    public bool MonitorClipboard { get; set; } = true;
+    public bool OrganizeByCategory { get; set; } = false;
 
     public string? GetProxyAddress()
     {

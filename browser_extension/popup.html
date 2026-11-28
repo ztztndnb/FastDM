@@ -4,18 +4,23 @@
   <meta charset="UTF-8" />
   <title>FastDM 浏览器接管</title>
   <style>
-    body { width: 280px; margin: 0; padding: 14px; font-family: "Microsoft YaHei", system-ui, sans-serif; font-size: 13px; color: #222; background: #fafafa; }
+    body { width: 320px; margin: 0; padding: 14px; font-family: "Microsoft YaHei", system-ui, sans-serif; font-size: 12.5px; color: #222; background: #fafafa; }
     h3 { margin: 0 0 10px; font-size: 15px; }
-    .status { padding: 7px 10px; border-radius: 6px; margin-bottom: 12px; font-size: 12px; background: #eceff1; color: #455a64; }
+    .status { padding: 7px 10px; border-radius: 6px; margin-bottom: 10px; font-size: 12px; background: #eceff1; color: #455a64; }
     .status.ok { background: #e8f5e9; color: #2e7d32; }
     .status.err { background: #ffebee; color: #c62828; }
-    .row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    .row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+    .field { margin-bottom: 8px; }
+    .field label { display: block; font-size: 11.5px; color: #455a64; margin-bottom: 3px; }
     input[type="number"] { width: 90px; padding: 4px 6px; border: 1px solid #cfd8dc; border-radius: 4px; }
+    input[type="text"] { width: 100%; box-sizing: border-box; padding: 5px 6px; border: 1px solid #cfd8dc; border-radius: 4px; font-size: 12px; }
+    details { margin-top: 8px; border: 1px solid #e0e6ec; border-radius: 6px; padding: 8px; background: #fff; }
+    summary { cursor: pointer; font-weight: 600; color: #1976d2; font-size: 12.5px; }
     .actions { display: flex; gap: 8px; margin-top: 12px; }
     button { flex: 1; padding: 6px 10px; border: none; border-radius: 5px; cursor: pointer; font-size: 12px; }
     #saveBtn { background: #1976d2; color: #fff; }
     #pingBtn { background: #e0e0e0; color: #222; }
-    .tip { margin-top: 10px; font-size: 11px; color: #666; line-height: 1.4; }
+    .tip { margin-top: 8px; font-size: 11px; color: #666; line-height: 1.4; }
   </style>
 </head>
 <body>
@@ -28,6 +33,11 @@
   </div>
 
   <div class="row">
+    <label for="altBypass">按住 Alt 点击时临时绕过接管</label>
+    <input id="altBypass" type="checkbox" />
+  </div>
+
+  <div class="row">
     <label for="bridgePort">本地监听端口</label>
     <input id="bridgePort" type="number" min="1" max="65535" />
   </div>
@@ -37,12 +47,34 @@
     <input id="minSizeMb" type="number" min="0" step="1" />
   </div>
 
+  <details>
+    <summary>扩展名 & 站点黑白名单</summary>
+    <div style="margin-top: 8px;">
+      <div class="field">
+        <label for="extWhitelist">扩展名白名单（留空接管全部，逗号分隔）</label>
+        <input id="extWhitelist" type="text" placeholder="例如: zip,rar,7z,exe,iso,mp4,pdf" />
+      </div>
+      <div class="field">
+        <label for="extBlacklist">扩展名黑名单（不接管，逗号分隔）</label>
+        <input id="extBlacklist" type="text" placeholder="例如: html,htm,torrent" />
+      </div>
+      <div class="field">
+        <label for="siteWhitelist">站点白名单（留空不限，支持子域名）</label>
+        <input id="siteWhitelist" type="text" placeholder="例如: github.com,releases.ubuntu.com" />
+      </div>
+      <div class="field">
+        <label for="siteBlacklist">站点黑名单（不接管，支持子域名）</label>
+        <input id="siteBlacklist" type="text" placeholder="例如: localhost,127.0.0.1" />
+      </div>
+    </div>
+  </details>
+
   <div class="actions">
     <button id="saveBtn">保存设置</button>
     <button id="pingBtn">检测连接</button>
   </div>
 
-  <div class="tip">提示：请先启动本地 <b>FastDM.exe</b>。未启动时将自动回退为浏览器默认下载。</div>
+  <div class="tip">提示：按住 <b>Alt</b> 点击下载链接可临时走浏览器默认下载；未启动 <b>FastDM.exe</b> 时自动回退。</div>
   <script src="popup.js"></script>
 </body>
 </html>

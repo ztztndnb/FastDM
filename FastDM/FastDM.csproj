@@ -10,8 +10,8 @@
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <AssemblyName>FastDM</AssemblyName>
     <RootNamespace>FastDM</RootNamespace>
-    <Version>1.0.3</Version>
-    <InformationalVersion>1.0.3.261128</InformationalVersion>
+    <Version>1.0.4</Version>
+    <InformationalVersion>1.0.4.261128</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Description>IDM-style High-Performance Multi-Threaded Download Manager</Description>
   </PropertyGroup>

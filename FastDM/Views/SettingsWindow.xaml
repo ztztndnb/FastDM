@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="FastDM 设置"
         Icon="pack://application:,,,/Assets/app.ico"
-        Height="465" Width="520"
+        Height="525" Width="530"
         ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner"
         Background="#F8FAFC">
@@ -71,7 +71,9 @@
                         <TextBox x:Name="BridgePortBox" Width="80" Padding="5,3" Margin="4,0,0,0"/>
                     </StackPanel>
                     <CheckBox x:Name="AutoStartBrowserCheck" Content="浏览器接管到下载时自动开始（取消勾选则弹出新建对话框）" Margin="0,0,0,6"/>
-                    <CheckBox x:Name="MinimizeToTrayCheck" Content="点击关闭按钮时最小化到系统托盘（后台继续下载与接管）"/>
+                    <CheckBox x:Name="MinimizeToTrayCheck" Content="点击关闭按钮时最小化到系统托盘（后台继续下载与接管）" Margin="0,0,0,6"/>
+                    <CheckBox x:Name="MonitorClipboardCheck" Content="后台自动监听剪贴板中的可下载文件链接" Margin="0,0,0,6"/>
+                    <CheckBox x:Name="OrganizeByCategoryCheck" Content="按文件分类自动归档到子文件夹（Compressed / Programs / Video / Documents / Other）"/>
                 </StackPanel>
             </GroupBox>
         </StackPanel>

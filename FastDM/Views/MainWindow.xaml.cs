@@ -1,10 +1,12 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Windows.Threading;
@@ -15,13 +17,38 @@ namespace FastDM.Views;
 
 public partial class MainWindow : Window
 {
+    private const int WM_CLIPBOARDUPDATE = 0x031D;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool AddClipboardFormatListener(IntPtr hwnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
+
+    private static readonly HashSet<string> ClipboardDownloadExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".zst",
+        ".exe", ".msi", ".msix", ".dmg", ".pkg", ".deb", ".rpm", ".apk", ".iso",
+        ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v",
+        ".mp3", ".flac", ".wav", ".aac",
+        ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".epub", ".bin"
+    };
+
     private readonly DownloadManager _manager;
     private readonly BridgeServer _bridgeServer;
     private readonly ICollectionView _taskView;
     private readonly DispatcherTimer _uiTimer;
     private readonly TrayIconService _trayIcon;
     private readonly HashSet<string> _notifiedCompletedIds = new();
+    private readonly Queue<double> _speedHistory = new();
+    private const int MaxSpeedSamples = 60;
+    private int _speedTickCounter;
+    private HwndSource? _hwndSource;
+    private bool _clipboardListenerActive;
+    private string? _lastClipboardUrl;
+    private bool _clipboardDialogOpen;
     private string _currentFilterTag = "All";
+    private string _searchKeyword = string.Empty;
     private bool _isRealExit;
     private bool _shownTrayTipOnce;
 
@@ -94,7 +121,83 @@ public partial class MainWindow : Window
         _uiTimer.Tick += (_, _) => RefreshLiveUi();
         _uiTimer.Start();
 
+        SourceInitialized += MainWindow_SourceInitialized;
         Closing += MainWindow_Closing;
+    }
+
+    private void MainWindow_SourceInitialized(object? sender, EventArgs e)
+    {
+        var handle = new WindowInteropHelper(this).Handle;
+        _hwndSource = HwndSource.FromHwnd(handle);
+        if (_hwndSource is not null)
+        {
+            _hwndSource.AddHook(WndProc);
+            if (AddClipboardFormatListener(handle))
+                _clipboardListenerActive = true;
+        }
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == WM_CLIPBOARDUPDATE && _manager.Settings.MonitorClipboard && !_clipboardDialogOpen)
+        {
+            Dispatcher.BeginInvoke(HandleClipboardUpdate);
+        }
+        return IntPtr.Zero;
+    }
+
+    private void HandleClipboardUpdate()
+    {
+        if (!_manager.Settings.MonitorClipboard || _clipboardDialogOpen)
+            return;
+
+        string text;
+        try
+        {
+            if (!Clipboard.ContainsText())
+                return;
+            text = Clipboard.GetText().Trim();
+        }
+        catch
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(text) || text.Contains('\n') || text.Contains('\r') || text.Contains(' '))
+            return;
+        if (string.Equals(text, _lastClipboardUrl, StringComparison.OrdinalIgnoreCase))
+            return;
+        if (!Uri.TryCreate(text, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            return;
+
+        var ext = System.IO.Path.GetExtension(Uri.UnescapeDataString(uri.AbsolutePath));
+        if (string.IsNullOrEmpty(ext) || !ClipboardDownloadExtensions.Contains(ext))
+            return;
+
+        _lastClipboardUrl = text;
+        _clipboardDialogOpen = true;
+        try
+        {
+            RestoreFromTray();
+            AppendLog($"剪贴板检测到可下载链接：{text}");
+            var dlg = new AddDownloadWindow(_manager.Settings, text) { Owner = this };
+            if (dlg.ShowDialog() == true)
+            {
+                TryAddTaskWithDuplicateCheck(
+                    url: dlg.DownloadUrl,
+                    saveDirectory: dlg.SaveDirectory,
+                    fileName: dlg.CustomFileName,
+                    threadCount: dlg.ThreadCount,
+                    extraHeaders: null,
+                    autoStart: dlg.StartImmediately,
+                    isCustomDir: !string.Equals(dlg.SaveDirectory.TrimEnd('\\', '/'), _manager.Settings.DefaultSaveDirectory.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase));
+            }
+        }
+        finally
+        {
+            _clipboardDialogOpen = false;
+        }
     }
 
     private void RestoreFromTray()
@@ -129,11 +232,85 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (_clipboardListenerActive && _hwndSource is not null)
+        {
+            RemoveClipboardFormatListener(_hwndSource.Handle);
+            _hwndSource.RemoveHook(WndProc);
+            _clipboardListenerActive = false;
+        }
+
         _uiTimer.Stop();
         _manager.PauseAll();
         _manager.SaveTasks();
         _bridgeServer.Dispose();
         _trayIcon.Dispose();
+    }
+
+    private DownloadTaskItem? TryAddTaskWithDuplicateCheck(
+        string url,
+        string? saveDirectory,
+        string? fileName,
+        int? threadCount,
+        Dictionary<string, string>? extraHeaders,
+        bool autoStart,
+        bool isCustomDir,
+        bool fromBrowserAutoStart = false)
+    {
+        var existing = _manager.FindDuplicateTask(url);
+        if (existing is not null)
+        {
+            if (existing.Status is DownloadStatus.Downloading or DownloadStatus.Connecting or DownloadStatus.Reconnecting or DownloadStatus.Queued)
+            {
+                TaskGrid.SelectedItem = existing;
+                AppendLog($"重复链接提醒：{existing.FileName} 已在下载队列中，已跳过重复添加。");
+                if (!fromBrowserAutoStart)
+                    MessageBox.Show($"该链接已在下载队列中：\n{existing.FileName}（{existing.StatusDisplay}）", "重复链接提醒", MessageBoxButton.OK, MessageBoxImage.Information);
+                return existing;
+            }
+
+            if (existing.Status == DownloadStatus.Completed && File.Exists(existing.FullPath))
+            {
+                var choice = MessageBox.Show(
+                    $"该链接之前已下载完成：\n{existing.FileName}\n路径：{existing.FullPath}\n\n[是] 直接打开已有文件\n[否] 重新下载一份\n[取消] 忽略本次操作",
+                    "重复链接提醒",
+                    MessageBoxButton.YesNoCancel,
+                    MessageBoxImage.Question);
+                if (choice == MessageBoxResult.Yes)
+                {
+                    Process.Start(new ProcessStartInfo(existing.FullPath) { UseShellExecute = true });
+                    return existing;
+                }
+                if (choice == MessageBoxResult.Cancel)
+                    return null;
+            }
+            else if (existing.Status is DownloadStatus.Paused or DownloadStatus.Error)
+            {
+                var choice = MessageBox.Show(
+                    $"该链接已存在未完成记录：\n{existing.FileName}（{existing.StatusDisplay}，进度 {existing.ProgressDisplay}）\n\n[是] 从断点继续原任务\n[否] 新建一个独立任务\n[取消] 忽略本次操作",
+                    "重复链接提醒",
+                    MessageBoxButton.YesNoCancel,
+                    MessageBoxImage.Question);
+                if (choice == MessageBoxResult.Yes)
+                {
+                    _manager.StartOrQueueTask(existing);
+                    TaskGrid.SelectedItem = existing;
+                    return existing;
+                }
+                if (choice == MessageBoxResult.Cancel)
+                    return null;
+            }
+        }
+
+        var item = _manager.AddTask(
+            url: url,
+            saveDirectory: saveDirectory,
+            fileName: fileName,
+            threadCount: threadCount,
+            extraHeaders: extraHeaders,
+            autoStart: autoStart,
+            organizeByCategory: !isCustomDir && _manager.Settings.OrganizeByCategory);
+        TaskGrid.SelectedItem = item;
+        return item;
     }
 
     private object HandleBrowserDownloadRequest(BrowserDownloadRequest req)
@@ -143,28 +320,30 @@ public partial class MainWindow : Window
             AppendLog($"浏览器接管请求：{req.FileName ?? req.Url}");
             if (_manager.Settings.AutoStartBrowserDownloads)
             {
-                var item = _manager.AddTask(
+                TryAddTaskWithDuplicateCheck(
                     url: req.Url,
                     saveDirectory: _manager.Settings.DefaultSaveDirectory,
                     fileName: req.FileName,
                     threadCount: _manager.Settings.DefaultThreads,
                     extraHeaders: req.ExtraHeaders,
-                    autoStart: true);
-                TaskGrid.SelectedItem = item;
+                    autoStart: true,
+                    isCustomDir: false,
+                    fromBrowserAutoStart: true);
             }
             else
             {
+                RestoreFromTray();
                 var dlg = new AddDownloadWindow(_manager.Settings, req.Url, req.FileName) { Owner = this };
                 if (dlg.ShowDialog() == true)
                 {
-                    var item = _manager.AddTask(
+                    TryAddTaskWithDuplicateCheck(
                         url: dlg.DownloadUrl,
                         saveDirectory: dlg.SaveDirectory,
                         fileName: dlg.CustomFileName,
                         threadCount: dlg.ThreadCount,
                         extraHeaders: req.ExtraHeaders,
-                        autoStart: dlg.StartImmediately);
-                    TaskGrid.SelectedItem = item;
+                        autoStart: dlg.StartImmediately,
+                        isCustomDir: !string.Equals(dlg.SaveDirectory.TrimEnd('\\', '/'), _manager.Settings.DefaultSaveDirectory.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase));
                 }
             }
         });
@@ -217,7 +396,7 @@ public partial class MainWindow : Window
         if (obj is not DownloadTaskItem item)
             return false;
 
-        return _currentFilterTag switch
+        bool categoryMatch = _currentFilterTag switch
         {
             "All" => true,
             "Downloading" => item.Status is DownloadStatus.Downloading or DownloadStatus.Connecting or DownloadStatus.Reconnecting or DownloadStatus.Queued or DownloadStatus.Paused,
@@ -229,6 +408,29 @@ public partial class MainWindow : Window
             "Other" => item.Category == FileCategory.Other,
             _ => true
         };
+
+        if (!categoryMatch)
+            return false;
+
+        if (!string.IsNullOrWhiteSpace(_searchKeyword))
+        {
+            return item.FileName.Contains(_searchKeyword, StringComparison.OrdinalIgnoreCase) ||
+                   item.Url.Contains(_searchKeyword, StringComparison.OrdinalIgnoreCase) ||
+                   item.StatusDisplay.Contains(_searchKeyword, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return true;
+    }
+
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        _searchKeyword = SearchBox.Text.Trim();
+        _taskView?.Refresh();
+    }
+
+    private void ClearSearch_Click(object sender, RoutedEventArgs e)
+    {
+        SearchBox.Clear();
     }
 
     private void CategoryList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -262,7 +464,106 @@ public partial class MainWindow : Window
             : "FastDM - 空闲就绪";
         _trayIcon.UpdateTooltip(trayText);
 
+        // 每 1 秒采样一次实时总速度（250ms * 4 = 1s）
+        if (++_speedTickCounter >= 4)
+        {
+            _speedTickCounter = 0;
+            _speedHistory.Enqueue(totalSpeed);
+            while (_speedHistory.Count > MaxSpeedSamples)
+                _speedHistory.Dequeue();
+            DrawSpeedChart(totalSpeed);
+        }
+
         UpdateSelectedTaskDetails();
+    }
+
+    private void SpeedChartCanvas_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        double latest = _speedHistory.Count > 0 ? _speedHistory.Last() : 0;
+        DrawSpeedChart(latest);
+    }
+
+    private void DrawSpeedChart(double currentSpeed)
+    {
+        var canvas = SpeedChartCanvas;
+        canvas.Children.Clear();
+        double width = canvas.ActualWidth;
+        double height = canvas.ActualHeight;
+        if (width <= 10 || height <= 10)
+            return;
+
+        var samples = _speedHistory.ToArray();
+        double peak = samples.Length > 0 ? samples.Max() : 0;
+        double maxScale = Math.Max(peak * 1.15, 1024); // 至少 1 KB/s 刻度
+
+        SpeedChartInfoText.Text = $"最近 60 秒总下载速度趋势（峰值: {DownloadTaskItem.FormatBytes(peak)}/s）";
+        SpeedChartCurrentText.Text = $"当前: {DownloadTaskItem.FormatBytes(currentSpeed)}/s";
+
+        // 水平参考网格线
+        for (int i = 1; i <= 3; i++)
+        {
+            double y = height * i / 4.0;
+            var gridLine = new Line
+            {
+                X1 = 0,
+                X2 = width,
+                Y1 = y,
+                Y2 = y,
+                Stroke = new SolidColorBrush(Color.FromRgb(230, 236, 242)),
+                StrokeThickness = 1,
+                StrokeDashArray = new DoubleCollection { 4, 4 }
+            };
+            canvas.Children.Add(gridLine);
+        }
+
+        // Y 轴刻度标签
+        var maxLabel = new TextBlock
+        {
+            Text = $"{DownloadTaskItem.FormatBytes(maxScale)}/s",
+            FontSize = 10,
+            Foreground = new SolidColorBrush(Color.FromRgb(120, 136, 152))
+        };
+        Canvas.SetLeft(maxLabel, 4);
+        Canvas.SetTop(maxLabel, 2);
+        canvas.Children.Add(maxLabel);
+
+        if (samples.Length < 2)
+            return;
+
+        var linePoints = new PointCollection();
+        var areaPoints = new PointCollection();
+        double stepX = width / (MaxSpeedSamples - 1);
+        double startX = width - (samples.Length - 1) * stepX;
+
+        areaPoints.Add(new Point(startX, height));
+        for (int i = 0; i < samples.Length; i++)
+        {
+            double x = startX + i * stepX;
+            double ratio = Math.Clamp(samples[i] / maxScale, 0.0, 1.0);
+            double y = height - ratio * (height - 14) - 2;
+            var pt = new Point(x, y);
+            linePoints.Add(pt);
+            areaPoints.Add(pt);
+        }
+        areaPoints.Add(new Point(width, height));
+
+        var area = new Polygon
+        {
+            Points = areaPoints,
+            Fill = new LinearGradientBrush(
+                Color.FromArgb(95, 25, 118, 210),
+                Color.FromArgb(10, 25, 118, 210),
+                90)
+        };
+        canvas.Children.Add(area);
+
+        var polyline = new Polyline
+        {
+            Points = linePoints,
+            Stroke = new SolidColorBrush(Color.FromRgb(25, 118, 210)),
+            StrokeThickness = 2
+        };
+        canvas.Children.Add(polyline);
     }
 
     private void UpdateSelectedTaskDetails()
@@ -365,13 +666,14 @@ public partial class MainWindow : Window
         var dlg = new AddDownloadWindow(_manager.Settings, clipUrl) { Owner = this };
         if (dlg.ShowDialog() == true)
         {
-            var item = _manager.AddTask(
+            TryAddTaskWithDuplicateCheck(
                 url: dlg.DownloadUrl,
                 saveDirectory: dlg.SaveDirectory,
                 fileName: dlg.CustomFileName,
                 threadCount: dlg.ThreadCount,
-                autoStart: dlg.StartImmediately);
-            TaskGrid.SelectedItem = item;
+                extraHeaders: null,
+                autoStart: dlg.StartImmediately,
+                isCustomDir: !string.Equals(dlg.SaveDirectory.TrimEnd('\\', '/'), _manager.Settings.DefaultSaveDirectory.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase));
         }
     }
 
@@ -446,6 +748,18 @@ public partial class MainWindow : Window
     {
         if (TaskGrid.SelectedItem is DownloadTaskItem item)
             Clipboard.SetText(item.Url);
+    }
+
+    private void VerifyHash_Click(object sender, RoutedEventArgs e)
+    {
+        if (TaskGrid.SelectedItem is not DownloadTaskItem item) return;
+        if (!File.Exists(item.FullPath))
+        {
+            MessageBox.Show($"文件尚未完成或不存在：\n{item.FullPath}", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var dlg = new HashVerifyWindow(item.FullPath) { Owner = this };
+        dlg.ShowDialog();
     }
 
     private void TaskGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
