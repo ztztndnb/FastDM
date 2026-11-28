@@ -1,0 +1,13 @@
+# .NET / Visual Studio
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.cache
+*.log
+
+# FastDM 临时下载文件
+*.fastdm
+*.downloading
+*.meta.json

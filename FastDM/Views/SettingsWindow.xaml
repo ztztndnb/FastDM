@@ -1,0 +1,77 @@
+<Window x:Class="FastDM.Views.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="FastDM 设置"
+        Height="430" Width="520"
+        ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner"
+        Background="#F8FAFC">
+
+    <DockPanel Margin="16">
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button Content="保存设置" Style="{StaticResource PrimaryButtonStyle}" Width="96" IsDefault="True" Click="Save_Click"/>
+            <Button Content="取消" Style="{StaticResource ToolbarButtonStyle}" Width="80" Margin="0" IsCancel="True"/>
+        </StackPanel>
+
+        <StackPanel>
+            <!-- 常规下载设置 -->
+            <GroupBox Header="下载引擎" Padding="10" Margin="0,0,0,10">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="105"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock Grid.Row="0" Grid.Column="0" Text="默认保存目录：" VerticalAlignment="Center" Margin="0,4"/>
+                    <TextBox x:Name="SaveDirBox" Grid.Row="0" Grid.Column="1" Padding="5,3" Margin="0,4,6,4"/>
+                    <Button Grid.Row="0" Grid.Column="2" Content="浏览..." Padding="10,3" Margin="0,4" Click="BrowseDir_Click"/>
+
+                    <TextBlock Grid.Row="1" Grid.Column="0" Text="默认线程数：" VerticalAlignment="Center" Margin="0,4"/>
+                    <StackPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,4">
+                        <TextBox x:Name="ThreadsBox" Width="60" Padding="5,3"/>
+                        <TextBlock Text="同时下载任务数：" VerticalAlignment="Center" Margin="18,0,6,0"/>
+                        <TextBox x:Name="ConcurrentBox" Width="60" Padding="5,3"/>
+                    </StackPanel>
+
+                    <TextBlock Grid.Row="2" Grid.Column="0" Text="断线重连次数：" VerticalAlignment="Center" Margin="0,4"/>
+                    <StackPanel Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,4">
+                        <TextBox x:Name="RetriesBox" Width="60" Padding="5,3"/>
+                        <TextBlock Text="超时时间(秒)：" VerticalAlignment="Center" Margin="18,0,6,0"/>
+                        <TextBox x:Name="TimeoutBox" Width="60" Padding="5,3"/>
+                    </StackPanel>
+                </Grid>
+            </GroupBox>
+
+            <!-- 代理端口设置 -->
+            <GroupBox Header="代理设置" Padding="10" Margin="0,0,0,10">
+                <StackPanel>
+                    <CheckBox x:Name="UseProxyCheck" Content="启用 HTTP / HTTPS 代理" Margin="0,0,0,8" Checked="ProxyCheck_Changed" Unchecked="ProxyCheck_Changed"/>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="代理主机：" VerticalAlignment="Center"/>
+                        <TextBox x:Name="ProxyHostBox" Width="150" Padding="5,3" Margin="4,0,16,0"/>
+                        <TextBlock Text="代理端口：" VerticalAlignment="Center"/>
+                        <TextBox x:Name="ProxyPortBox" Width="80" Padding="5,3" Margin="4,0,0,0"/>
+                    </StackPanel>
+                </StackPanel>
+            </GroupBox>
+
+            <!-- 浏览器接管设置 -->
+            <GroupBox Header="浏览器自动接管" Padding="10">
+                <StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                        <CheckBox x:Name="BridgeEnableCheck" Content="启用本地接管服务" VerticalAlignment="Center" Margin="0,0,16,0"/>
+                        <TextBlock Text="监听端口：" VerticalAlignment="Center"/>
+                        <TextBox x:Name="BridgePortBox" Width="80" Padding="5,3" Margin="4,0,0,0"/>
+                    </StackPanel>
+                    <CheckBox x:Name="AutoStartBrowserCheck" Content="浏览器接管到下载时自动开始（取消勾选则弹出新建对话框）"/>
+                </StackPanel>
+            </GroupBox>
+        </StackPanel>
+    </DockPanel>
+</Window>

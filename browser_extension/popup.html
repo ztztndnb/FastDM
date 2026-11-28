@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>FastDM 浏览器接管</title>
+  <style>
+    body { width: 280px; margin: 0; padding: 14px; font-family: "Microsoft YaHei", system-ui, sans-serif; font-size: 13px; color: #222; background: #fafafa; }
+    h3 { margin: 0 0 10px; font-size: 15px; }
+    .status { padding: 7px 10px; border-radius: 6px; margin-bottom: 12px; font-size: 12px; background: #eceff1; color: #455a64; }
+    .status.ok { background: #e8f5e9; color: #2e7d32; }
+    .status.err { background: #ffebee; color: #c62828; }
+    .row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    input[type="number"] { width: 90px; padding: 4px 6px; border: 1px solid #cfd8dc; border-radius: 4px; }
+    .actions { display: flex; gap: 8px; margin-top: 12px; }
+    button { flex: 1; padding: 6px 10px; border: none; border-radius: 5px; cursor: pointer; font-size: 12px; }
+    #saveBtn { background: #1976d2; color: #fff; }
+    #pingBtn { background: #e0e0e0; color: #222; }
+    .tip { margin-top: 10px; font-size: 11px; color: #666; line-height: 1.4; }
+  </style>
+</head>
+<body>
+  <h3>FastDM 浏览器接管</h3>
+  <div id="statusBox" class="status">正在检测 FastDM 连接...</div>
+
+  <div class="row">
+    <label for="enabled">自动接管浏览器下载</label>
+    <input id="enabled" type="checkbox" />
+  </div>
+
+  <div class="row">
+    <label for="bridgePort">本地监听端口</label>
+    <input id="bridgePort" type="number" min="1" max="65535" />
+  </div>
+
+  <div class="row">
+    <label for="minSizeMb">最小接管大小 (MB)</label>
+    <input id="minSizeMb" type="number" min="0" step="1" />
+  </div>
+
+  <div class="actions">
+    <button id="saveBtn">保存设置</button>
+    <button id="pingBtn">检测连接</button>
+  </div>
+
+  <div class="tip">提示：请先启动本地 <b>FastDM.exe</b>。未启动时将自动回退为浏览器默认下载。</div>
+  <script src="popup.js"></script>
+</body>
+</html>

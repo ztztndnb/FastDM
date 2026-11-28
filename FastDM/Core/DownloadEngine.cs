@@ -1,0 +1,917 @@
+using System.Buffers;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.RegularExpressions;
+using FastDM.Models;
+using Microsoft.Win32.SafeHandles;
+
+namespace FastDM.Core;
+
+public sealed record ProbeResult(
+    string FinalUrl,
+    long TotalSize,
+    bool SupportsRange,
+    string FileName,
+    string? ETag,
+    string? LastModified);
+
+public sealed record EngineOptions(
+    string? ProxyAddress = null,
+    bool NoProxy = false,
+    int MaxRetries = 5,
+    int TimeoutSeconds = 30,
+    int BufferSize = 128 * 1024);
+
+public sealed class DownloadEngine
+{
+    private const string DefaultUserAgent =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+        "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
+    public static HttpClient CreateHttpClient(EngineOptions options, int maxConnections = 32)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            AutomaticDecompression = DecompressionMethods.None,
+            AllowAutoRedirect = true,
+            MaxAutomaticRedirections = 10,
+            MaxConnectionsPerServer = Math.Max(16, maxConnections),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            ConnectTimeout = TimeSpan.FromSeconds(Math.Clamp(options.TimeoutSeconds, 5, 120)),
+        };
+
+        if (!string.IsNullOrWhiteSpace(options.ProxyAddress))
+        {
+            handler.UseProxy = true;
+            handler.Proxy = new WebProxy(options.ProxyAddress)
+            {
+                BypassProxyOnLocal = false
+            };
+        }
+        else if (options.NoProxy)
+        {
+            handler.UseProxy = false;
+        }
+
+        return new HttpClient(handler, disposeHandler: true)
+        {
+            Timeout = Timeout.InfiniteTimeSpan // 每个流读操作单独控制超时
+        };
+    }
+
+    private static readonly Dictionary<string, string> MimeExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["application/zip"] = ".zip",
+        ["application/x-zip-compressed"] = ".zip",
+        ["application/x-7z-compressed"] = ".7z",
+        ["application/x-rar-compressed"] = ".rar",
+        ["application/vnd.rar"] = ".rar",
+        ["application/gzip"] = ".gz",
+        ["application/x-tar"] = ".tar",
+        ["application/pdf"] = ".pdf",
+        ["application/x-msdownload"] = ".exe",
+        ["application/vnd.microsoft.portable-executable"] = ".exe",
+        ["application/x-msi"] = ".msi",
+        ["application/vnd.android.package-archive"] = ".apk",
+        ["application/json"] = ".json",
+        ["text/plain"] = ".txt",
+        ["text/csv"] = ".csv",
+        ["text/html"] = ".html",
+        ["video/mp4"] = ".mp4",
+        ["video/x-matroska"] = ".mkv",
+        ["video/webm"] = ".webm",
+        ["audio/mpeg"] = ".mp3",
+        ["audio/flac"] = ".flac",
+        ["image/png"] = ".png",
+        ["image/jpeg"] = ".jpg",
+        ["image/webp"] = ".webp",
+        ["image/gif"] = ".gif",
+    };
+
+    private static readonly HashSet<string> WindowsReservedNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    };
+
+    public static string ExtractFileName(
+        string url,
+        ContentDispositionHeaderValue? cd = null,
+        string? rawContentDisposition = null,
+        string? contentType = null)
+    {
+        string? candidate = null;
+
+        // 1. 优先从原始 Content-Disposition 解析（兼容非 ASCII 中文、RFC 5987、RFC 2047、Latin-1 乱码恢复）
+        if (!string.IsNullOrWhiteSpace(rawContentDisposition))
+            candidate = ParseRawContentDisposition(rawContentDisposition);
+
+        // 2. 回退到 .NET 解析的 ContentDispositionHeaderValue
+        if (string.IsNullOrWhiteSpace(candidate) && cd is not null)
+        {
+            var raw = cd.FileNameStar ?? cd.FileName;
+            if (!string.IsNullOrWhiteSpace(raw))
+                candidate = DecodeHeaderValue(raw.Trim().Trim('"'));
+        }
+
+        // 3. 检查签名 URL 的查询参数（OSS / S3 / COS / CDN 常见参数）
+        if (string.IsNullOrWhiteSpace(candidate) && Uri.TryCreate(url, UriKind.Absolute, out var uriForQuery))
+            candidate = ExtractFileNameFromQuery(uriForQuery.Query);
+
+        // 4. 从最终（重定向后）URL 路径提取
+        if (string.IsNullOrWhiteSpace(candidate) && Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            var pathPart = uri.AbsolutePath.TrimEnd('/');
+            var segment = Path.GetFileName(SafeUnescape(pathPart));
+            if (!string.IsNullOrWhiteSpace(segment))
+                candidate = segment;
+        }
+
+        var cleaned = SanitizeFileName(candidate ?? string.Empty);
+
+        // 5. 若无扩展名，尝试根据 Content-Type 补全常见扩展名
+        if (!string.IsNullOrWhiteSpace(contentType) &&
+            string.IsNullOrEmpty(Path.GetExtension(cleaned)) &&
+            MimeExtensions.TryGetValue(contentType.Split(';')[0].Trim(), out var ext))
+        {
+            cleaned += ext;
+        }
+
+        return cleaned;
+    }
+
+    public static string? ParseRawContentDisposition(string header)
+    {
+        if (string.IsNullOrWhiteSpace(header))
+            return null;
+
+        // RFC 5987: filename*=UTF-8''%E4%B8%AD%E6%96%87.zip
+        var extMatch = Regex.Match(
+            header,
+            @"filename\*\s*=\s*(?<charset>[^'\s;]*)'[^']*'(?<value>[^;\r\n]+)",
+            RegexOptions.IgnoreCase);
+        if (extMatch.Success)
+        {
+            var charset = extMatch.Groups["charset"].Value.Trim();
+            var value = extMatch.Groups["value"].Value.Trim().Trim('"');
+            var decoded = DecodePercentEncoded(value, charset);
+            if (!string.IsNullOrWhiteSpace(decoded))
+                return Path.GetFileName(decoded);
+        }
+
+        // 普通 filename="..." 或 filename=...
+        var match = Regex.Match(
+            header,
+            @"filename\s*=\s*(?:""(?<quoted>[^""]+)""|(?<unquoted>[^;\r\n]+))",
+            RegexOptions.IgnoreCase);
+        if (match.Success)
+        {
+            var raw = match.Groups["quoted"].Success
+                ? match.Groups["quoted"].Value
+                : match.Groups["unquoted"].Value.Trim();
+            var decoded = DecodeHeaderValue(raw);
+            if (!string.IsNullOrWhiteSpace(decoded))
+                return Path.GetFileName(decoded);
+        }
+
+        return null;
+    }
+
+    private static string? ExtractFileNameFromQuery(string query)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+            return null;
+
+        var trimmed = query.TrimStart('?');
+        foreach (var part in trimmed.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = part.IndexOf('=');
+            if (eq <= 0) continue;
+            var key = SafeUnescape(part[..eq]).Trim();
+            var val = SafeUnescape(part[(eq + 1)..].Replace('+', ' ')).Trim();
+            if (string.IsNullOrWhiteSpace(val)) continue;
+
+            if (key.Equals("response-content-disposition", StringComparison.OrdinalIgnoreCase))
+            {
+                var parsed = ParseRawContentDisposition(val);
+                if (!string.IsNullOrWhiteSpace(parsed))
+                    return parsed;
+            }
+            else if (key.Equals("filename", StringComparison.OrdinalIgnoreCase) ||
+                     key.Equals("attname", StringComparison.OrdinalIgnoreCase) ||
+                     key.Equals("file", StringComparison.OrdinalIgnoreCase))
+            {
+                var name = Path.GetFileName(val);
+                if (!string.IsNullOrWhiteSpace(name))
+                    return name;
+            }
+        }
+        return null;
+    }
+
+    private static string DecodeHeaderValue(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return string.Empty;
+
+        // 1. RFC 2047 MIME 编码词，如 =?UTF-8?B?...?= 或 =?UTF-8?Q?...?=
+        if (raw.Contains("=?", StringComparison.Ordinal))
+        {
+            raw = Regex.Replace(raw, @"=\?(?<cs>[^?]+)\?(?<enc>[BQ])\?(?<text>[^?]*)\?=", m =>
+            {
+                try
+                {
+                    var encoding = GetEncodingOrUtf8(m.Groups["cs"].Value);
+                    var enc = m.Groups["enc"].Value.ToUpperInvariant();
+                    var text = m.Groups["text"].Value;
+                    if (enc == "B")
+                        return encoding.GetString(Convert.FromBase64String(text));
+
+                    var bytes = new List<byte>(text.Length);
+                    for (int i = 0; i < text.Length; i++)
+                    {
+                        if (text[i] == '_')
+                            bytes.Add((byte)' ');
+                        else if (text[i] == '=' && i + 2 < text.Length &&
+                                 byte.TryParse(text.AsSpan(i + 1, 2), System.Globalization.NumberStyles.HexNumber, null, out byte b))
+                        {
+                            bytes.Add(b);
+                            i += 2;
+                        }
+                        else
+                        {
+                            bytes.Add((byte)text[i]);
+                        }
+                    }
+                    return encoding.GetString(bytes.ToArray());
+                }
+                catch
+                {
+                    return m.Value;
+                }
+            }, RegexOptions.IgnoreCase);
+        }
+
+        // 2. 修复服务器在 HTTP 头中直接发送原始 UTF-8 字节而被 .NET 按 Latin-1 解码导致的中文乱码
+        if (raw.All(c => c <= 0xFF) && raw.Any(c => c >= 0x80))
+        {
+            try
+            {
+                var bytes = Encoding.Latin1.GetBytes(raw);
+                var strictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+                raw = strictUtf8.GetString(bytes);
+            }
+            catch
+            {
+                // 非合法 UTF-8 字节序列则保持原值
+            }
+        }
+
+        // 3. 处理百分号 URL 编码
+        if (raw.Contains('%'))
+            raw = SafeUnescape(raw);
+
+        return raw.Trim();
+    }
+
+    private static string DecodePercentEncoded(string value, string charset)
+    {
+        var bytes = new List<byte>(value.Length);
+        for (int i = 0; i < value.Length; i++)
+        {
+            if (value[i] == '%' && i + 2 < value.Length &&
+                byte.TryParse(value.AsSpan(i + 1, 2), System.Globalization.NumberStyles.HexNumber, null, out byte b))
+            {
+                bytes.Add(b);
+                i += 2;
+            }
+            else
+            {
+                bytes.Add((byte)value[i]);
+            }
+        }
+        return GetEncodingOrUtf8(charset).GetString(bytes.ToArray()).Trim();
+    }
+
+    private static Encoding GetEncodingOrUtf8(string charset)
+    {
+        if (string.IsNullOrWhiteSpace(charset))
+            return Encoding.UTF8;
+        try
+        {
+            return Encoding.GetEncoding(charset);
+        }
+        catch
+        {
+            return Encoding.UTF8;
+        }
+    }
+
+    private static string SafeUnescape(string value)
+    {
+        try
+        {
+            return Uri.UnescapeDataString(value);
+        }
+        catch
+        {
+            return value;
+        }
+    }
+
+    public static string SanitizeFileName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return "download.bin";
+
+        // 只取最后一段文件名，防止路径穿越
+        name = name.Replace('\\', '/');
+        int lastSlash = name.LastIndexOf('/');
+        if (lastSlash >= 0)
+            name = name[(lastSlash + 1)..];
+
+        var invalid = Path.GetInvalidFileNameChars();
+        var sb = new StringBuilder(name.Length);
+        foreach (var ch in name)
+        {
+            if (ch < 32 || invalid.Contains(ch))
+                sb.Append('_');
+            else
+                sb.Append(ch);
+        }
+
+        // Windows 不允许文件名以空格或点结尾
+        var result = sb.ToString().Trim().TrimEnd('.', ' ');
+        if (string.IsNullOrWhiteSpace(result))
+            return "download.bin";
+
+        var baseName = Path.GetFileNameWithoutExtension(result);
+        var ext = Path.GetExtension(result);
+        if (WindowsReservedNames.Contains(baseName))
+            result = "_" + result;
+
+        // 限制过长文件名（保留扩展名）
+        if (result.Length > 200)
+        {
+            int maxBase = Math.Max(1, 200 - ext.Length);
+            result = baseName[..Math.Min(baseName.Length, maxBase)].TrimEnd('.', ' ') + ext;
+        }
+
+        return string.IsNullOrWhiteSpace(result) ? "download.bin" : result;
+    }
+
+    public static string EnsureUniqueFileName(string directory, string fileName)
+    {
+        var candidate = SanitizeFileName(fileName);
+        var fullPath = Path.Combine(directory, candidate);
+        if (!File.Exists(fullPath))
+            return candidate;
+
+        var baseName = Path.GetFileNameWithoutExtension(candidate);
+        var ext = Path.GetExtension(candidate);
+        for (int i = 1; i < 10000; i++)
+        {
+            var numbered = $"{baseName} ({i}){ext}";
+            if (!File.Exists(Path.Combine(directory, numbered)))
+                return numbered;
+        }
+        return $"{baseName}_{Guid.NewGuid():N}{ext}";
+    }
+
+    private static HttpRequestMessage BuildRequest(
+        HttpMethod method,
+        string url,
+        Dictionary<string, string>? extraHeaders,
+        long? rangeStart = null,
+        long? rangeEnd = null)
+    {
+        var req = new HttpRequestMessage(method, url);
+        req.Headers.TryAddWithoutValidation("User-Agent", DefaultUserAgent);
+
+        if (extraHeaders is not null)
+        {
+            foreach (var (k, v) in extraHeaders)
+            {
+                if (string.IsNullOrWhiteSpace(k) || string.IsNullOrWhiteSpace(v))
+                    continue;
+                if (k.Equals("Range", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                req.Headers.Remove(k);
+                req.Headers.TryAddWithoutValidation(k, v);
+            }
+        }
+
+        if (rangeStart.HasValue)
+        {
+            req.Headers.Range = rangeEnd.HasValue
+                ? new RangeHeaderValue(rangeStart.Value, rangeEnd.Value)
+                : new RangeHeaderValue(rangeStart.Value, null);
+        }
+
+        return req;
+    }
+
+    public async Task<ProbeResult> ProbeAsync(
+        HttpClient client,
+        string url,
+        Dictionary<string, string>? extraHeaders,
+        int timeoutSeconds,
+        CancellationToken ct)
+    {
+        long totalSize = -1;
+        bool supportsRange = false;
+        string finalUrl = url;
+        string? etag = null;
+        string? lastModified = null;
+        ContentDispositionHeaderValue? cd = null;
+        string? rawCd = null;
+        string? contentType = null;
+
+        // 1. 尝试 HEAD 请求
+        try
+        {
+            using var headCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            headCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+            using var headReq = BuildRequest(HttpMethod.Head, url, extraHeaders);
+            using var resp = await client.SendAsync(headReq, HttpCompletionOption.ResponseHeadersRead, headCts.Token);
+            if (resp.IsSuccessStatusCode)
+            {
+                finalUrl = resp.RequestMessage?.RequestUri?.ToString() ?? url;
+                if (resp.Content.Headers.ContentLength.HasValue)
+                    totalSize = resp.Content.Headers.ContentLength.Value;
+                supportsRange = resp.Headers.AcceptRanges.Any(r => r.Equals("bytes", StringComparison.OrdinalIgnoreCase));
+                cd = resp.Content.Headers.ContentDisposition;
+                if (resp.Content.Headers.TryGetValues("Content-Disposition", out var cdVals))
+                    rawCd = cdVals.FirstOrDefault();
+                contentType = resp.Content.Headers.ContentType?.MediaType;
+                etag = resp.Headers.ETag?.ToString();
+                lastModified = resp.Content.Headers.LastModified?.ToString("R");
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            // 部分站点拒绝 HEAD，继续用 Range GET 探测
+        }
+
+        // 2. 若未拿到大小、不确定是否支持 Range，或 URL 无扩展名且 HEAD 未返回 Content-Disposition，用 bytes=0-0 探测
+        bool needNameProbe = string.IsNullOrWhiteSpace(rawCd) &&
+                             string.IsNullOrEmpty(Path.GetExtension(ExtractFileName(finalUrl)));
+        if (totalSize < 0 || !supportsRange || needNameProbe)
+        {
+            using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            probeCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+            using var getReq = BuildRequest(HttpMethod.Get, finalUrl, extraHeaders, 0, 0);
+            using var resp = await client.SendAsync(getReq, HttpCompletionOption.ResponseHeadersRead, probeCts.Token);
+
+            if (resp.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
+            {
+                if (totalSize < 0) totalSize = 0;
+            }
+            else
+            {
+                resp.EnsureSuccessStatusCode();
+                finalUrl = resp.RequestMessage?.RequestUri?.ToString() ?? finalUrl;
+                cd ??= resp.Content.Headers.ContentDisposition;
+                if (string.IsNullOrWhiteSpace(rawCd) &&
+                    resp.Content.Headers.TryGetValues("Content-Disposition", out var cdVals))
+                    rawCd = cdVals.FirstOrDefault();
+                contentType ??= resp.Content.Headers.ContentType?.MediaType;
+                etag ??= resp.Headers.ETag?.ToString();
+                lastModified ??= resp.Content.Headers.LastModified?.ToString("R");
+
+                if (resp.StatusCode == HttpStatusCode.PartialContent)
+                {
+                    supportsRange = true;
+                    if (resp.Content.Headers.ContentRange?.Length is long crLen)
+                        totalSize = crLen;
+                }
+                else
+                {
+                    if (resp.Content.Headers.ContentLength.HasValue)
+                        totalSize = resp.Content.Headers.ContentLength.Value;
+                    if (resp.Headers.AcceptRanges.Any(r => r.Equals("bytes", StringComparison.OrdinalIgnoreCase)))
+                        supportsRange = true;
+                }
+            }
+        }
+
+        var fileName = ExtractFileName(finalUrl, cd, rawCd, contentType);
+        return new ProbeResult(finalUrl, totalSize, supportsRange, fileName, etag, lastModified);
+    }
+
+    public async Task DownloadAsync(
+        DownloadTaskItem task,
+        EngineOptions options,
+        Action<DownloadTaskItem>? onProgress,
+        Action<string>? onLog,
+        Action? onCheckpointDirty,
+        CancellationToken ct)
+    {
+        var threads = Math.Clamp(task.ThreadCount, 1, 64);
+        using var client = CreateHttpClient(options, maxConnections: threads * 2);
+
+        task.Status = DownloadStatus.Connecting;
+        task.StatusMessage = string.Empty;
+        onProgress?.Invoke(task);
+
+        var probe = await ProbeAsync(client, task.Url, task.ExtraHeaders, options.TimeoutSeconds, ct);
+
+        Directory.CreateDirectory(task.SaveDirectory);
+
+        bool canResumeExisting =
+            probe.SupportsRange &&
+            probe.TotalSize > 0 &&
+            task.TotalSize == probe.TotalSize &&
+            task.Chunks.Count > 0 &&
+            File.Exists(task.TempPath) &&
+            new FileInfo(task.TempPath).Length == probe.TotalSize &&
+            (string.IsNullOrEmpty(task.ETag) || string.IsNullOrEmpty(probe.ETag) || task.ETag == probe.ETag) &&
+            ValidateChunks(task.Chunks, probe.TotalSize);
+
+        // 只有在非续传状态下，且未指定自定义文件名时，才用探测到的真实文件名（含 Content-Disposition / 重定向 / MIME）覆盖临时预览名
+        if (!canResumeExisting && (string.IsNullOrWhiteSpace(task.FileName) || task.AutoDetectFileName))
+        {
+            task.FileName = EnsureUniqueFileName(task.SaveDirectory, probe.FileName);
+            task.AutoDetectFileName = false;
+            onProgress?.Invoke(task);
+        }
+
+        task.TotalSize = probe.TotalSize;
+        task.SupportsRange = probe.SupportsRange;
+        task.ETag = probe.ETag;
+        task.LastModified = probe.LastModified;
+
+        bool useRanged = probe.SupportsRange && probe.TotalSize > 0;
+
+        if (useRanged)
+        {
+            if (canResumeExisting)
+            {
+                var resumedBytes = task.Chunks.Sum(c => c.Downloaded);
+                task.DownloadedBytes = resumedBytes;
+                onLog?.Invoke($"[{task.FileName}] 检测到断点，恢复 {DownloadTaskItem.FormatBytes(resumedBytes)} / {DownloadTaskItem.FormatBytes(probe.TotalSize)}");
+            }
+            else
+            {
+                var effectiveThreads = (int)Math.Min(threads, probe.TotalSize);
+                var partSize = probe.TotalSize / effectiveThreads;
+                task.Chunks = new List<ChunkState>(effectiveThreads);
+                for (int i = 0; i < effectiveThreads; i++)
+                {
+                    long start = i * partSize;
+                    long end = i == effectiveThreads - 1 ? probe.TotalSize - 1 : (i + 1) * partSize - 1;
+                    task.Chunks.Add(new ChunkState
+                    {
+                        Index = i,
+                        Start = start,
+                        End = end,
+                        Current = start,
+                        Status = "等待"
+                    });
+                }
+                task.DownloadedBytes = 0;
+                onLog?.Invoke($"[{task.FileName}] 开始 {effectiveThreads} 线程分块下载，大小 {DownloadTaskItem.FormatBytes(probe.TotalSize)}");
+            }
+            onCheckpointDirty?.Invoke();
+        }
+        else
+        {
+            task.Chunks = new List<ChunkState>
+            {
+                new() { Index = 0, Start = 0, End = Math.Max(0, probe.TotalSize - 1), Current = 0, Status = "单线程" }
+            };
+            task.DownloadedBytes = 0;
+            onLog?.Invoke($"[{task.FileName}] 服务器不支持 Range，使用单线程流式下载");
+        }
+
+        task.Status = DownloadStatus.Downloading;
+        long totalDownloaded = task.DownloadedBytes;
+        long sessionDownloaded = 0;
+        var sw = Stopwatch.StartNew();
+        long lastSampleBytes = 0;
+        double lastSampleTime = 0;
+        double smoothedSpeed = 0;
+
+        using var monitorCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var monitorTask = Task.Run(async () =>
+        {
+            int tick = 0;
+            while (!monitorCts.Token.IsCancellationRequested)
+            {
+                try
+                {
+                    await Task.Delay(150, monitorCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+
+                var nowSec = sw.Elapsed.TotalSeconds;
+                var curSession = Interlocked.Read(ref sessionDownloaded);
+                var dt = Math.Max(nowSec - lastSampleTime, 0.05);
+                var instantSpeed = (curSession - lastSampleBytes) / dt;
+                smoothedSpeed = smoothedSpeed <= 0 ? instantSpeed : (smoothedSpeed * 0.65 + instantSpeed * 0.35);
+                lastSampleBytes = curSession;
+                lastSampleTime = nowSec;
+
+                var curTotal = Interlocked.Read(ref totalDownloaded);
+                task.DownloadedBytes = curTotal;
+                task.SpeedBytesPerSec = smoothedSpeed;
+                task.EtaSeconds = probe.TotalSize > 0 && smoothedSpeed > 1
+                    ? Math.Max(0, (probe.TotalSize - curTotal) / smoothedSpeed)
+                    : null;
+
+                onProgress?.Invoke(task);
+
+                if (++tick % 7 == 0 && useRanged)
+                    onCheckpointDirty?.Invoke();
+            }
+        }, CancellationToken.None);
+
+        try
+        {
+            if (useRanged)
+            {
+                using SafeFileHandle fileHandle = File.OpenHandle(
+                    task.TempPath,
+                    canResumeExisting ? FileMode.Open : FileMode.Create,
+                    FileAccess.ReadWrite,
+                    FileShare.ReadWrite,
+                    FileOptions.Asynchronous,
+                    preallocationSize: canResumeExisting ? 0 : probe.TotalSize);
+
+                if (!canResumeExisting || RandomAccess.GetLength(fileHandle) != probe.TotalSize)
+                    RandomAccess.SetLength(fileHandle, probe.TotalSize);
+
+                var pendingChunks = task.Chunks.Where(c => !c.IsCompleted).ToList();
+                var workers = pendingChunks.Select(chunk => DownloadChunkAsync(
+                    client,
+                    probe.FinalUrl,
+                    task,
+                    chunk,
+                    fileHandle,
+                    options,
+                    n =>
+                    {
+                        Interlocked.Add(ref totalDownloaded, n);
+                        Interlocked.Add(ref sessionDownloaded, n);
+                    },
+                    onLog,
+                    ct)).ToArray();
+
+                await Task.WhenAll(workers);
+                RandomAccess.FlushToDisk(fileHandle);
+            }
+            else
+            {
+                await DownloadSingleStreamAsync(
+                    client,
+                    probe.FinalUrl,
+                    task,
+                    options,
+                    n =>
+                    {
+                        Interlocked.Add(ref totalDownloaded, n);
+                        Interlocked.Add(ref sessionDownloaded, n);
+                    },
+                    () =>
+                    {
+                        Interlocked.Exchange(ref totalDownloaded, 0);
+                        Interlocked.Exchange(ref sessionDownloaded, 0);
+                    },
+                    onLog,
+                    ct);
+            }
+
+            monitorCts.Cancel();
+            await monitorTask;
+
+            // 原子重命名为最终文件
+            var finalPath = task.FullPath;
+            File.Move(task.TempPath, finalPath, overwrite: true);
+
+            task.DownloadedBytes = probe.TotalSize >= 0 ? probe.TotalSize : Interlocked.Read(ref totalDownloaded);
+            if (task.TotalSize < 0)
+                task.TotalSize = task.DownloadedBytes;
+            task.SpeedBytesPerSec = 0;
+            task.EtaSeconds = null;
+            task.Status = DownloadStatus.Completed;
+            task.StatusMessage = string.Empty;
+            foreach (var c in task.Chunks)
+                c.Status = "完成";
+            onCheckpointDirty?.Invoke();
+            onProgress?.Invoke(task);
+            onLog?.Invoke($"[{task.FileName}] 下载完成！平均速度 {DownloadTaskItem.FormatBytes(Interlocked.Read(ref sessionDownloaded) / Math.Max(sw.Elapsed.TotalSeconds, 0.01))}/s");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            monitorCts.Cancel();
+            await monitorTask;
+            task.DownloadedBytes = Interlocked.Read(ref totalDownloaded);
+            task.SpeedBytesPerSec = 0;
+            task.EtaSeconds = null;
+            task.Status = DownloadStatus.Paused;
+            task.StatusMessage = string.Empty;
+            if (useRanged)
+                onCheckpointDirty?.Invoke();
+            onProgress?.Invoke(task);
+            onLog?.Invoke($"[{task.FileName}] 已暂停并保存断点");
+            throw;
+        }
+        catch (Exception ex)
+        {
+            monitorCts.Cancel();
+            await monitorTask;
+            task.DownloadedBytes = Interlocked.Read(ref totalDownloaded);
+            task.SpeedBytesPerSec = 0;
+            task.EtaSeconds = null;
+            task.Status = DownloadStatus.Error;
+            task.StatusMessage = ex.Message;
+            if (useRanged)
+                onCheckpointDirty?.Invoke();
+            onProgress?.Invoke(task);
+            onLog?.Invoke($"[{task.FileName}] 下载失败: {ex.Message}");
+            throw;
+        }
+    }
+
+    private static async Task DownloadChunkAsync(
+        HttpClient client,
+        string url,
+        DownloadTaskItem task,
+        ChunkState chunk,
+        SafeFileHandle fileHandle,
+        EngineOptions options,
+        Action<int> onBytesWritten,
+        Action<string>? onLog,
+        CancellationToken ct)
+    {
+        int attempt = 0;
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(options.BufferSize);
+        try
+        {
+            while (!chunk.IsCompleted)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    chunk.Status = attempt == 0 ? "下载中" : $"重连中({attempt})";
+                    using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    reqCts.CancelAfter(TimeSpan.FromSeconds(options.TimeoutSeconds));
+
+                    using var req = BuildRequest(HttpMethod.Get, url, task.ExtraHeaders, chunk.Current, chunk.End);
+                    using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, reqCts.Token);
+
+                    if (resp.StatusCode != HttpStatusCode.PartialContent)
+                        throw new IOException($"服务器未返回 206 Partial Content (状态码: {(int)resp.StatusCode})");
+
+                    await using var stream = await resp.Content.ReadAsStreamAsync(reqCts.Token);
+                    while (!chunk.IsCompleted)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        int remaining = (int)Math.Min(buffer.Length, chunk.End - chunk.Current + 1);
+
+                        using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        readCts.CancelAfter(TimeSpan.FromSeconds(options.TimeoutSeconds));
+
+                        int read = await stream.ReadAsync(buffer.AsMemory(0, remaining), readCts.Token);
+                        if (read == 0)
+                            break;
+
+                        await RandomAccess.WriteAsync(fileHandle, buffer.AsMemory(0, read), chunk.Current, ct);
+                        chunk.Current += read;
+                        onBytesWritten(read);
+                    }
+
+                    if (!chunk.IsCompleted)
+                        throw new IOException($"分块 #{chunk.Index + 1} 连接提前中断 (偏移 {chunk.Current}/{chunk.End})");
+
+                    chunk.Status = "完成";
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    chunk.Status = "已暂停";
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    attempt++;
+                    if (attempt > options.MaxRetries)
+                    {
+                        chunk.Status = "失败";
+                        throw;
+                    }
+
+                    var delaySec = Math.Min(1.5 * attempt, 6.0);
+                    chunk.Status = $"重连({attempt}/{options.MaxRetries})";
+                    task.Status = DownloadStatus.Reconnecting;
+                    task.StatusMessage = $"分块 #{chunk.Index + 1} 重连中 ({attempt}/{options.MaxRetries})";
+                    onLog?.Invoke($"[{task.FileName}] 分块 #{chunk.Index + 1} 断开 ({ex.Message})，{delaySec:F1}s 后从字节 {chunk.Current} 重连...");
+                    await Task.Delay(TimeSpan.FromSeconds(delaySec), ct);
+                    task.Status = DownloadStatus.Downloading;
+                    task.StatusMessage = string.Empty;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static async Task DownloadSingleStreamAsync(
+        HttpClient client,
+        string url,
+        DownloadTaskItem task,
+        EngineOptions options,
+        Action<int> onBytesWritten,
+        Action onResetBytes,
+        Action<string>? onLog,
+        CancellationToken ct)
+    {
+        int attempt = 0;
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(options.BufferSize);
+        try
+        {
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    onResetBytes();
+                    using var req = BuildRequest(HttpMethod.Get, url, task.ExtraHeaders);
+                    using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+                    resp.EnsureSuccessStatusCode();
+
+                    await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+                    await using var fs = new FileStream(
+                        task.TempPath,
+                        FileMode.Create,
+                        FileAccess.Write,
+                        FileShare.None,
+                        options.BufferSize,
+                        useAsync: true);
+
+                    long writtenTotal = 0;
+                    while (true)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        readCts.CancelAfter(TimeSpan.FromSeconds(options.TimeoutSeconds));
+                        int read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), readCts.Token);
+                        if (read == 0)
+                            break;
+                        await fs.WriteAsync(buffer.AsMemory(0, read), ct);
+                        writtenTotal += read;
+                        if (task.Chunks.Count > 0)
+                            task.Chunks[0].Current = writtenTotal;
+                        onBytesWritten(read);
+                    }
+                    await fs.FlushAsync(ct);
+                    return;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    attempt++;
+                    if (attempt > options.MaxRetries)
+                        throw;
+                    var delaySec = Math.Min(1.5 * attempt, 6.0);
+                    onLog?.Invoke($"[{task.FileName}] 连接断开 ({ex.Message})，{delaySec:F1}s 后重试 ({attempt}/{options.MaxRetries})...");
+                    await Task.Delay(TimeSpan.FromSeconds(delaySec), ct);
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static bool ValidateChunks(List<ChunkState> chunks, long totalSize)
+    {
+        long expected = 0;
+        foreach (var c in chunks)
+        {
+            if (c.Start != expected || c.End < c.Start)
+                return false;
+            if (c.Current < c.Start || c.Current > c.End + 1)
+                return false;
+            expected = c.End + 1;
+        }
+        return expected == totalSize;
+    }
+}

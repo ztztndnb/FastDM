@@ -1,0 +1,120 @@
+using System.Windows;
+using FastDM.Models;
+using Microsoft.Win32;
+
+namespace FastDM.Views;
+
+public partial class SettingsWindow : Window
+{
+    public AppSettings UpdatedSettings { get; private set; }
+
+    public SettingsWindow(AppSettings current)
+    {
+        InitializeComponent();
+        UpdatedSettings = new AppSettings
+        {
+            DefaultSaveDirectory = current.DefaultSaveDirectory,
+            DefaultThreads = current.DefaultThreads,
+            MaxConcurrentDownloads = current.MaxConcurrentDownloads,
+            MaxRetries = current.MaxRetries,
+            TimeoutSeconds = current.TimeoutSeconds,
+            UseProxy = current.UseProxy,
+            ProxyHost = current.ProxyHost,
+            ProxyPort = current.ProxyPort,
+            EnableBrowserBridge = current.EnableBrowserBridge,
+            BridgePort = current.BridgePort,
+            AutoStartBrowserDownloads = current.AutoStartBrowserDownloads
+        };
+
+        SaveDirBox.Text = current.DefaultSaveDirectory;
+        ThreadsBox.Text = current.DefaultThreads.ToString();
+        ConcurrentBox.Text = current.MaxConcurrentDownloads.ToString();
+        RetriesBox.Text = current.MaxRetries.ToString();
+        TimeoutBox.Text = current.TimeoutSeconds.ToString();
+
+        UseProxyCheck.IsChecked = current.UseProxy;
+        ProxyHostBox.Text = current.ProxyHost;
+        ProxyPortBox.Text = current.ProxyPort.ToString();
+
+        BridgeEnableCheck.IsChecked = current.EnableBrowserBridge;
+        BridgePortBox.Text = current.BridgePort.ToString();
+        AutoStartBrowserCheck.IsChecked = current.AutoStartBrowserDownloads;
+
+        UpdateProxyFieldState();
+    }
+
+    private void ProxyCheck_Changed(object sender, RoutedEventArgs e) => UpdateProxyFieldState();
+
+    private void UpdateProxyFieldState()
+    {
+        bool enabled = UseProxyCheck.IsChecked == true;
+        ProxyHostBox.IsEnabled = enabled;
+        ProxyPortBox.IsEnabled = enabled;
+    }
+
+    private void BrowseDir_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFolderDialog
+        {
+            Title = "选择默认下载目录",
+            InitialDirectory = SaveDirBox.Text
+        };
+        if (dlg.ShowDialog() == true)
+            SaveDirBox.Text = dlg.FolderName;
+    }
+
+    private void Save_Click(object sender, RoutedEventArgs e)
+    {
+        if (!int.TryParse(ThreadsBox.Text.Trim(), out int threads) || threads is < 1 or > 64)
+        {
+            MessageBox.Show("默认线程数必须在 1-64 之间。", "错误", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        if (!int.TryParse(ConcurrentBox.Text.Trim(), out int concurrent) || concurrent is < 1 or > 16)
+        {
+            MessageBox.Show("同时下载任务数必须在 1-16 之间。", "错误", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        if (!int.TryParse(RetriesBox.Text.Trim(), out int retries) || retries is < 0 or > 50)
+        {
+            MessageBox.Show("断线重连次数必须在 0-50 之间。", "错误", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        if (!int.TryParse(TimeoutBox.Text.Trim(), out int timeout) || timeout is < 5 or > 300)
+        {
+            MessageBox.Show("超时时间必须在 5-300 秒之间。", "错误", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        int proxyPort = 7890;
+        if (UseProxyCheck.IsChecked == true &&
+            (!int.TryParse(ProxyPortBox.Text.Trim(), out proxyPort) || proxyPort is < 1 or > 65535))
+        {
+            MessageBox.Show("代理端口必须在 1-65535 之间。", "错误", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        if (!int.TryParse(BridgePortBox.Text.Trim(), out int bridgePort) || bridgePort is < 1 or > 65535)
+        {
+            MessageBox.Show("浏览器接管端口必须在 1-65535 之间。", "错误", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        UpdatedSettings = new AppSettings
+        {
+            DefaultSaveDirectory = SaveDirBox.Text.Trim(),
+            DefaultThreads = threads,
+            MaxConcurrentDownloads = concurrent,
+            MaxRetries = retries,
+            TimeoutSeconds = timeout,
+            UseProxy = UseProxyCheck.IsChecked == true,
+            ProxyHost = string.IsNullOrWhiteSpace(ProxyHostBox.Text) ? "127.0.0.1" : ProxyHostBox.Text.Trim(),
+            ProxyPort = proxyPort,
+            EnableBrowserBridge = BridgeEnableCheck.IsChecked == true,
+            BridgePort = bridgePort,
+            AutoStartBrowserDownloads = AutoStartBrowserCheck.IsChecked == true
+        };
+
+        DialogResult = true;
+    }
+}
