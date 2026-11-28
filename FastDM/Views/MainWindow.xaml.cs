@@ -19,7 +19,11 @@ public partial class MainWindow : Window
     private readonly BridgeServer _bridgeServer;
     private readonly ICollectionView _taskView;
     private readonly DispatcherTimer _uiTimer;
+    private readonly TrayIconService _trayIcon;
+    private readonly HashSet<string> _notifiedCompletedIds = new();
     private string _currentFilterTag = "All";
+    private bool _isRealExit;
+    private bool _shownTrayTipOnce;
 
     public MainWindow()
     {
@@ -27,7 +31,21 @@ public partial class MainWindow : Window
         Title = $"FastDM v{UpdateChecker.CurrentVersion} - 高性能多线程下载器 (IDM 风格)";
 
         _manager = new DownloadManager();
+        foreach (var existing in _manager.Tasks.Where(t => t.Status == DownloadStatus.Completed))
+            _notifiedCompletedIds.Add(existing.Id);
+
         _manager.LogReceived += msg => Dispatcher.BeginInvoke(() => AppendLog(msg));
+        _manager.TaskUpdated += task =>
+        {
+            if (task.Status == DownloadStatus.Completed && _notifiedCompletedIds.Add(task.Id))
+            {
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (!IsVisible || WindowState == WindowState.Minimized)
+                        _trayIcon.ShowBalloon("FastDM 下载完成", task.FileName);
+                });
+            }
+        };
 
         _taskView = CollectionViewSource.GetDefaultView(_manager.Tasks);
         _taskView.Filter = FilterTask;
@@ -44,6 +62,31 @@ public partial class MainWindow : Window
                 queued = _manager.Tasks.Count(t => t.Status == DownloadStatus.Queued)
             });
 
+        _trayIcon = new TrayIconService();
+        _trayIcon.ShowWindowRequested += () => Dispatcher.BeginInvoke(RestoreFromTray);
+        _trayIcon.AddDownloadRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            RestoreFromTray();
+            AddTask_Click(this, new RoutedEventArgs());
+        });
+        _trayIcon.ResumeAllRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            foreach (var t in _manager.Tasks.Where(x => x.Status is DownloadStatus.Paused or DownloadStatus.Error).ToList())
+                _manager.StartOrQueueTask(t);
+        });
+        _trayIcon.PauseAllRequested += () => Dispatcher.BeginInvoke(_manager.PauseAll);
+        _trayIcon.OpenSettingsRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            RestoreFromTray();
+            OpenSettings_Click(this, new RoutedEventArgs());
+        });
+        _trayIcon.CheckUpdateRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            RestoreFromTray();
+            CheckUpdate_Click(this, new RoutedEventArgs());
+        });
+        _trayIcon.ExitRequested += () => Dispatcher.BeginInvoke(ExitApplication);
+
         RefreshSettingsBadges();
         ApplyBridgeSetting();
 
@@ -54,12 +97,43 @@ public partial class MainWindow : Window
         Closing += MainWindow_Closing;
     }
 
+    private void RestoreFromTray()
+    {
+        if (!IsVisible)
+            Show();
+        if (WindowState == WindowState.Minimized)
+            WindowState = WindowState.Normal;
+        Activate();
+        Topmost = true;
+        Topmost = false;
+        Focus();
+    }
+
+    private void ExitApplication()
+    {
+        _isRealExit = true;
+        Close();
+    }
+
     private void MainWindow_Closing(object? sender, CancelEventArgs e)
     {
+        if (!_isRealExit && _manager.Settings.MinimizeToTrayOnClose)
+        {
+            e.Cancel = true;
+            Hide();
+            if (!_shownTrayTipOnce)
+            {
+                _shownTrayTipOnce = true;
+                _trayIcon.ShowBalloon("FastDM 已最小化到托盘", "正在后台运行并监听浏览器下载，右键托盘图标可退出。");
+            }
+            return;
+        }
+
         _uiTimer.Stop();
         _manager.PauseAll();
         _manager.SaveTasks();
         _bridgeServer.Dispose();
+        _trayIcon.Dispose();
     }
 
     private object HandleBrowserDownloadRequest(BrowserDownloadRequest req)
@@ -182,6 +256,11 @@ public partial class MainWindow : Window
 
         TotalSpeedText.Text = $"总速度: {DownloadTaskItem.FormatBytes(totalSpeed)}/s";
         StatusSummaryText.Text = $"共 {_manager.Tasks.Count} 个任务 | 正在下载: {active} | 已完成: {_manager.Tasks.Count(t => t.Status == DownloadStatus.Completed)}";
+
+        var trayText = active > 0
+            ? $"FastDM - 下载中 ({active} 个任务, {DownloadTaskItem.FormatBytes(totalSpeed)}/s)"
+            : "FastDM - 空闲就绪";
+        _trayIcon.UpdateTooltip(trayText);
 
         UpdateSelectedTaskDetails();
     }

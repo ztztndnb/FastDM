@@ -23,7 +23,8 @@ public partial class SettingsWindow : Window
             ProxyPort = current.ProxyPort,
             EnableBrowserBridge = current.EnableBrowserBridge,
             BridgePort = current.BridgePort,
-            AutoStartBrowserDownloads = current.AutoStartBrowserDownloads
+            AutoStartBrowserDownloads = current.AutoStartBrowserDownloads,
+            MinimizeToTrayOnClose = current.MinimizeToTrayOnClose
         };
 
         SaveDirBox.Text = current.DefaultSaveDirectory;
@@ -39,6 +40,7 @@ public partial class SettingsWindow : Window
         BridgeEnableCheck.IsChecked = current.EnableBrowserBridge;
         BridgePortBox.Text = current.BridgePort.ToString();
         AutoStartBrowserCheck.IsChecked = current.AutoStartBrowserDownloads;
+        MinimizeToTrayCheck.IsChecked = current.MinimizeToTrayOnClose;
 
         UpdateProxyFieldState();
     }
@@ -112,7 +114,8 @@ public partial class SettingsWindow : Window
             ProxyPort = proxyPort,
             EnableBrowserBridge = BridgeEnableCheck.IsChecked == true,
             BridgePort = bridgePort,
-            AutoStartBrowserDownloads = AutoStartBrowserCheck.IsChecked == true
+            AutoStartBrowserDownloads = AutoStartBrowserCheck.IsChecked == true,
+            MinimizeToTrayOnClose = MinimizeToTrayCheck.IsChecked == true
         };
 
         DialogResult = true;

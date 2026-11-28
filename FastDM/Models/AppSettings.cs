@@ -20,6 +20,7 @@ public sealed class AppSettings
     public bool EnableBrowserBridge { get; set; } = true;
     public int BridgePort { get; set; } = 16888;
     public bool AutoStartBrowserDownloads { get; set; } = true;
+    public bool MinimizeToTrayOnClose { get; set; } = true;
 
     public string? GetProxyAddress()
     {
