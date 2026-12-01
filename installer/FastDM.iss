@@ -1,6 +1,6 @@
 ; FastDM Inno Setup 6 安装包脚本
 #define MyAppName "FastDM"
-#define MyAppVersion "1.0.4.261128"
+#define MyAppVersion "1.0.5.261201"
 #define MyAppPublisher "FastDM"
 #define MyAppURL "https://github.com/ztztndnb/FastDM"
 #define MyAppExeName "FastDM.exe"
@@ -12,7 +12,7 @@
   #define OutputDirPath "..\dist"
 #endif
 #ifndef OutputName
-  #define OutputName "FastDM-Setup-1.0.4.261128"
+  #define OutputName "FastDM-Setup-1.0.5.261201"
 #endif
 
 [Setup]
@@ -57,7 +57,7 @@ Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "FastDM"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "FastDM"; ValueData: """{app}\{#MyAppExeName}"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "立即启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent

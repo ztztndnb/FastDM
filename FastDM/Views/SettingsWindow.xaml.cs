@@ -1,4 +1,6 @@
+using System.Security.Cryptography;
 using System.Windows;
+using System.Windows.Controls;
 using FastDM.Models;
 using Microsoft.Win32;
 
@@ -18,11 +20,16 @@ public partial class SettingsWindow : Window
             MaxConcurrentDownloads = current.MaxConcurrentDownloads,
             MaxRetries = current.MaxRetries,
             TimeoutSeconds = current.TimeoutSeconds,
+            MaxGlobalSpeedKBps = current.MaxGlobalSpeedKBps,
             UseProxy = current.UseProxy,
+            ProxyProtocol = current.ProxyProtocol,
             ProxyHost = current.ProxyHost,
             ProxyPort = current.ProxyPort,
+            ProxyUsername = current.ProxyUsername,
+            ProxyPassword = current.ProxyPassword,
             EnableBrowserBridge = current.EnableBrowserBridge,
             BridgePort = current.BridgePort,
+            BridgeToken = current.BridgeToken,
             AutoStartBrowserDownloads = current.AutoStartBrowserDownloads,
             MinimizeToTrayOnClose = current.MinimizeToTrayOnClose,
             MonitorClipboard = current.MonitorClipboard,
@@ -34,13 +41,18 @@ public partial class SettingsWindow : Window
         ConcurrentBox.Text = current.MaxConcurrentDownloads.ToString();
         RetriesBox.Text = current.MaxRetries.ToString();
         TimeoutBox.Text = current.TimeoutSeconds.ToString();
+        MaxSpeedBox.Text = current.MaxGlobalSpeedKBps.ToString();
 
         UseProxyCheck.IsChecked = current.UseProxy;
+        ProxyProtocolBox.SelectedIndex = string.Equals(current.ProxyProtocol, "socks5", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
         ProxyHostBox.Text = current.ProxyHost;
         ProxyPortBox.Text = current.ProxyPort.ToString();
+        ProxyUserBox.Text = current.ProxyUsername;
+        ProxyPassBox.Password = current.ProxyPassword;
 
         BridgeEnableCheck.IsChecked = current.EnableBrowserBridge;
         BridgePortBox.Text = current.BridgePort.ToString();
+        BridgeTokenBox.Text = current.BridgeToken;
         AutoStartBrowserCheck.IsChecked = current.AutoStartBrowserDownloads;
         MinimizeToTrayCheck.IsChecked = current.MinimizeToTrayOnClose;
         MonitorClipboardCheck.IsChecked = current.MonitorClipboard;
@@ -54,8 +66,16 @@ public partial class SettingsWindow : Window
     private void UpdateProxyFieldState()
     {
         bool enabled = UseProxyCheck.IsChecked == true;
+        ProxyProtocolBox.IsEnabled = enabled;
         ProxyHostBox.IsEnabled = enabled;
         ProxyPortBox.IsEnabled = enabled;
+        ProxyUserBox.IsEnabled = enabled;
+        ProxyPassBox.IsEnabled = enabled;
+    }
+
+    private void GenerateToken_Click(object sender, RoutedEventArgs e)
+    {
+        BridgeTokenBox.Text = Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();
     }
 
     private void BrowseDir_Click(object sender, RoutedEventArgs e)
@@ -91,6 +111,11 @@ public partial class SettingsWindow : Window
             MessageBox.Show("超时时间必须在 5-300 秒之间。", "错误", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
+        if (!int.TryParse(MaxSpeedBox.Text.Trim(), out int maxSpeedKBps) || maxSpeedKBps < 0)
+        {
+            MessageBox.Show("全局限速必须为 >= 0 的整数（KB/s）。", "错误", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
 
         int proxyPort = 7890;
         if (UseProxyCheck.IsChecked == true &&
@@ -106,6 +131,8 @@ public partial class SettingsWindow : Window
             return;
         }
 
+        var selectedProto = (ProxyProtocolBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "http";
+
         UpdatedSettings = new AppSettings
         {
             DefaultSaveDirectory = SaveDirBox.Text.Trim(),
@@ -113,11 +140,16 @@ public partial class SettingsWindow : Window
             MaxConcurrentDownloads = concurrent,
             MaxRetries = retries,
             TimeoutSeconds = timeout,
+            MaxGlobalSpeedKBps = maxSpeedKBps,
             UseProxy = UseProxyCheck.IsChecked == true,
+            ProxyProtocol = selectedProto,
             ProxyHost = string.IsNullOrWhiteSpace(ProxyHostBox.Text) ? "127.0.0.1" : ProxyHostBox.Text.Trim(),
             ProxyPort = proxyPort,
+            ProxyUsername = ProxyUserBox.Text.Trim(),
+            ProxyPassword = ProxyPassBox.Password,
             EnableBrowserBridge = BridgeEnableCheck.IsChecked == true,
             BridgePort = bridgePort,
+            BridgeToken = BridgeTokenBox.Text.Trim(),
             AutoStartBrowserDownloads = AutoStartBrowserCheck.IsChecked == true,
             MinimizeToTrayOnClose = MinimizeToTrayCheck.IsChecked == true,
             MonitorClipboard = MonitorClipboardCheck.IsChecked == true,

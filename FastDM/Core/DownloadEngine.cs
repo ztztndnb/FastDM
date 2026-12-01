@@ -21,11 +21,14 @@ public sealed record ProbeResult(
 
 public sealed record EngineOptions(
     string? ProxyAddress = null,
+    string? ProxyUsername = null,
+    string? ProxyPassword = null,
     bool NoProxy = false,
     int MaxRetries = 5,
     int TimeoutSeconds = 30,
     int BufferSize = 128 * 1024,
-    long MinDynamicSplitBytes = 512 * 1024);
+    long MinDynamicSplitBytes = 512 * 1024,
+    BandwidthLimiter? BandwidthLimiter = null);
 
 public sealed class DownloadEngine
 {
@@ -47,11 +50,18 @@ public sealed class DownloadEngine
 
         if (!string.IsNullOrWhiteSpace(options.ProxyAddress))
         {
-            handler.UseProxy = true;
-            handler.Proxy = new WebProxy(options.ProxyAddress)
+            var webProxy = new WebProxy(options.ProxyAddress)
             {
                 BypassProxyOnLocal = false
             };
+            if (!string.IsNullOrWhiteSpace(options.ProxyUsername))
+            {
+                webProxy.Credentials = new NetworkCredential(
+                    options.ProxyUsername,
+                    options.ProxyPassword ?? string.Empty);
+            }
+            handler.UseProxy = true;
+            handler.Proxy = webProxy;
         }
         else if (options.NoProxy)
         {
@@ -575,20 +585,25 @@ public sealed class DownloadEngine
         {
             if (canResumeExisting)
             {
-                var resumedBytes = task.Chunks.Sum(c => c.Downloaded);
+                long resumedBytes;
+                lock (task.ChunksSyncRoot)
+                {
+                    resumedBytes = task.Chunks.Sum(c => c.Downloaded);
+                }
                 task.DownloadedBytes = resumedBytes;
                 onLog?.Invoke($"[{task.FileName}] 检测到断点，恢复 {DownloadTaskItem.FormatBytes(resumedBytes)} / {DownloadTaskItem.FormatBytes(probe.TotalSize)}");
             }
             else
             {
+                EnsureDiskSpaceAvailable(task.SaveDirectory, probe.TotalSize);
                 var effectiveThreads = (int)Math.Min(threads, probe.TotalSize);
                 var partSize = probe.TotalSize / effectiveThreads;
-                task.Chunks = new List<ChunkState>(effectiveThreads);
+                var initialChunks = new List<ChunkState>(effectiveThreads);
                 for (int i = 0; i < effectiveThreads; i++)
                 {
                     long start = i * partSize;
                     long end = i == effectiveThreads - 1 ? probe.TotalSize - 1 : (i + 1) * partSize - 1;
-                    task.Chunks.Add(new ChunkState
+                    initialChunks.Add(new ChunkState
                     {
                         Index = i,
                         Start = start,
@@ -597,6 +612,10 @@ public sealed class DownloadEngine
                         Status = "等待"
                     });
                 }
+                lock (task.ChunksSyncRoot)
+                {
+                    task.Chunks = initialChunks;
+                }
                 task.DownloadedBytes = 0;
                 onLog?.Invoke($"[{task.FileName}] 开始 {effectiveThreads} 线程分块下载，大小 {DownloadTaskItem.FormatBytes(probe.TotalSize)}");
             }
@@ -604,10 +623,15 @@ public sealed class DownloadEngine
         }
         else
         {
-            task.Chunks = new List<ChunkState>
+            if (probe.TotalSize > 0)
+                EnsureDiskSpaceAvailable(task.SaveDirectory, probe.TotalSize);
+            lock (task.ChunksSyncRoot)
             {
-                new() { Index = 0, Start = 0, End = Math.Max(0, probe.TotalSize - 1), Current = 0, Status = "单线程" }
-            };
+                task.Chunks = new List<ChunkState>
+                {
+                    new() { Index = 0, Start = 0, End = Math.Max(0, probe.TotalSize - 1), Current = 0, Status = "单线程" }
+                };
+            }
             task.DownloadedBytes = 0;
             onLog?.Invoke($"[{task.FileName}] 服务器不支持 Range，使用单线程流式下载");
         }
@@ -672,8 +696,12 @@ public sealed class DownloadEngine
                 if (!canResumeExisting || RandomAccess.GetLength(fileHandle) != probe.TotalSize)
                     RandomAccess.SetLength(fileHandle, probe.TotalSize);
 
-                var chunkLock = new object();
-                var pendingQueue = new Queue<ChunkState>(task.Chunks.Where(c => !c.IsCompleted));
+                var chunkLock = task.ChunksSyncRoot;
+                Queue<ChunkState> pendingQueue;
+                lock (chunkLock)
+                {
+                    pendingQueue = new Queue<ChunkState>(task.Chunks.Where(c => !c.IsCompleted));
+                }
                 int workerCount = Math.Min(threads, Math.Max(1, pendingQueue.Count));
                 long minSplitBytes = Math.Max(options.MinDynamicSplitBytes, options.BufferSize * 2L);
 
@@ -792,8 +820,12 @@ public sealed class DownloadEngine
             task.EtaSeconds = null;
             task.Status = DownloadStatus.Completed;
             task.StatusMessage = string.Empty;
-            foreach (var c in task.Chunks)
-                c.Status = "完成";
+            lock (task.ChunksSyncRoot)
+            {
+                foreach (var c in task.Chunks)
+                    c.Status = "完成";
+            }
+            ScrubSensitiveHeaders(task);
             onCheckpointDirty?.Invoke();
             onProgress?.Invoke(task);
             onLog?.Invoke($"[{task.FileName}] 下载完成！平均速度 {DownloadTaskItem.FormatBytes(Interlocked.Read(ref sessionDownloaded) / Math.Max(sw.Elapsed.TotalSeconds, 0.01))}/s");
@@ -915,6 +947,8 @@ public sealed class DownloadEngine
                             chunk.Current = cur + actualWrite;
                         }
                         onBytesWritten(actualWrite);
+                        if (options.BandwidthLimiter is not null)
+                            await options.BandwidthLimiter.WaitAsync(actualWrite, ct);
                     }
 
                     if (!chunk.IsCompleted)
@@ -997,9 +1031,14 @@ public sealed class DownloadEngine
                             break;
                         await fs.WriteAsync(buffer.AsMemory(0, read), ct);
                         writtenTotal += read;
-                        if (task.Chunks.Count > 0)
-                            task.Chunks[0].Current = writtenTotal;
+                        lock (task.ChunksSyncRoot)
+                        {
+                            if (task.Chunks.Count > 0)
+                                task.Chunks[0].Current = writtenTotal;
+                        }
                         onBytesWritten(read);
+                        if (options.BandwidthLimiter is not null)
+                            await options.BandwidthLimiter.WaitAsync(read, ct);
                     }
                     await fs.FlushAsync(ct);
                     return;
@@ -1022,6 +1061,44 @@ public sealed class DownloadEngine
         finally
         {
             ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    public static void ScrubSensitiveHeaders(DownloadTaskItem task)
+    {
+        var sensitiveKeys = task.ExtraHeaders.Keys
+            .Where(k => k.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ||
+                        k.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
+                        k.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        foreach (var k in sensitiveKeys)
+            task.ExtraHeaders.Remove(k);
+    }
+
+    public static void EnsureDiskSpaceAvailable(string directory, long requiredBytes)
+    {
+        if (requiredBytes <= 0)
+            return;
+        try
+        {
+            var fullDir = Path.GetFullPath(directory);
+            var root = Path.GetPathRoot(fullDir);
+            if (string.IsNullOrWhiteSpace(root))
+                return;
+            var drive = new DriveInfo(root);
+            if (drive.IsReady && drive.AvailableFreeSpace < requiredBytes)
+            {
+                throw new IOException(
+                    $"磁盘 {drive.Name} 剩余空间不足（需要 {DownloadTaskItem.FormatBytes(requiredBytes)}，当前可用 {DownloadTaskItem.FormatBytes(drive.AvailableFreeSpace)}）");
+            }
+        }
+        catch (IOException)
+        {
+            throw;
+        }
+        catch
+        {
+            // 网络 UNC 路径等无法查询 DriveInfo 时跳过预检
         }
     }
 

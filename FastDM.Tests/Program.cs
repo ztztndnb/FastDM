@@ -33,6 +33,12 @@ internal static class Program
             ("FileHashServiceVerification", TestFileHashServiceVerification),
             ("CategorySubfolderOrganization", TestCategorySubfolderOrganization),
             ("DuplicateUrlDetection", TestDuplicateUrlDetection),
+            ("BridgeOriginAndTokenSecurity", TestBridgeOriginAndTokenSecurity),
+            ("SensitiveHeaderCleanupOnComplete", TestSensitiveHeaderCleanupOnComplete),
+            ("GlobalBandwidthLimiter", TestGlobalBandwidthLimiter),
+            ("RefreshExpiredUrlAndResume", TestRefreshExpiredUrlAndResume),
+            ("AsyncRestartAndDeleteNoRace", TestAsyncRestartAndDeleteNoRace),
+            ("ProxyConfigFormatting", TestProxyConfigFormatting),
         };
 
         int passed = 0;
@@ -563,6 +569,191 @@ internal static class Program
         {
             Directory.Delete(tmpDir, true);
         }
+    }
+
+    private static async Task TestBridgeOriginAndTokenSecurity()
+    {
+        int port = GetFreePort();
+        using var bridge = new BridgeServer(
+            onDownload: _ => new { ok = true },
+            onPing: () => new { ok = true, app = "FastDM" },
+            tokenProvider: () => "secret-token-123");
+        bridge.Start(port);
+
+        using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+
+        // 1. 普通网页 Origin 必须返回 403
+        using var evilReq = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}/api/ping");
+        evilReq.Headers.TryAddWithoutValidation("Origin", "https://evil-site.example");
+        using var evilResp = await client.SendAsync(evilReq);
+        Assert(evilResp.StatusCode == HttpStatusCode.Forbidden, $"Expected 403 for web Origin, got {(int)evilResp.StatusCode}");
+
+        // 2. 扩展 Origin 但缺 Token 必须返回 401
+        using var noTokenReq = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}/api/ping");
+        noTokenReq.Headers.TryAddWithoutValidation("Origin", "chrome-extension://abcdefghijklmnop");
+        using var noTokenResp = await client.SendAsync(noTokenReq);
+        Assert(noTokenResp.StatusCode == HttpStatusCode.Unauthorized, $"Expected 401 without token, got {(int)noTokenResp.StatusCode}");
+
+        // 3. 扩展 Origin + 正确 Token 必须返回 200 且回显精确 Origin（而非 *）
+        using var okReq = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}/api/ping");
+        okReq.Headers.TryAddWithoutValidation("Origin", "chrome-extension://abcdefghijklmnop");
+        okReq.Headers.TryAddWithoutValidation("X-FastDM-Token", "secret-token-123");
+        using var okResp = await client.SendAsync(okReq);
+        Assert(okResp.StatusCode == HttpStatusCode.OK, $"Expected 200 with valid extension Origin + token, got {(int)okResp.StatusCode}");
+        var allowOrigin = okResp.Headers.GetValues("Access-Control-Allow-Origin").FirstOrDefault();
+        Assert(allowOrigin == "chrome-extension://abcdefghijklmnop", $"Unexpected ACAO: {allowOrigin}");
+    }
+
+    private static async Task TestSensitiveHeaderCleanupOnComplete()
+    {
+        using var server = new LocalTestServer(Payload, supportRange: true);
+        var tmpDir = CreateTempDir();
+        try
+        {
+            var task = new DownloadTaskItem
+            {
+                Url = $"{server.BaseUrl}/files/secret.bin",
+                SaveDirectory = tmpDir,
+                FileName = "secret.bin",
+                ThreadCount = 4,
+                ExtraHeaders = new Dictionary<string, string>
+                {
+                    ["Cookie"] = "auth=supersecret",
+                    ["Authorization"] = "Bearer token123",
+                    ["Referer"] = "https://example.com/"
+                }
+            };
+            var engine = new DownloadEngine();
+            await engine.DownloadAsync(task, new EngineOptions(NoProxy: true), null, null, null, CancellationToken.None);
+
+            Assert(task.Status == DownloadStatus.Completed, "Expected Completed");
+            Assert(!task.ExtraHeaders.ContainsKey("Cookie"), "Expected Cookie to be scrubbed after completion");
+            Assert(!task.ExtraHeaders.ContainsKey("Authorization"), "Expected Authorization to be scrubbed after completion");
+            Assert(task.ExtraHeaders.ContainsKey("Referer"), "Expected non-sensitive Referer to remain");
+        }
+        finally
+        {
+            Directory.Delete(tmpDir, true);
+        }
+    }
+
+    private static async Task TestGlobalBandwidthLimiter()
+    {
+        var smallPayload = CreatePayload(256 * 1024); // 256 KB
+        var expectedSmallHash = Sha256(smallPayload);
+        using var server = new LocalTestServer(smallPayload, supportRange: true);
+        var tmpDir = CreateTempDir();
+        try
+        {
+            // 限速 200 KB/s，256 KB 数据在扣除初始 0.5s 突发桶(100 KB)后至少耗时 ~0.5s+
+            var limiter = new BandwidthLimiter(200 * 1024);
+            var task = new DownloadTaskItem
+            {
+                Url = $"{server.BaseUrl}/files/throttled.bin",
+                SaveDirectory = tmpDir,
+                FileName = "throttled.bin",
+                ThreadCount = 4
+            };
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var engine = new DownloadEngine();
+            await engine.DownloadAsync(
+                task,
+                new EngineOptions(NoProxy: true, BufferSize: 32 * 1024, BandwidthLimiter: limiter),
+                null, null, null, CancellationToken.None);
+            sw.Stop();
+
+            Assert(task.Status == DownloadStatus.Completed, "Expected Completed");
+            Assert(sw.ElapsedMilliseconds >= 450, $"Expected limiter to pace download (>=450ms), actual {sw.ElapsedMilliseconds}ms");
+            var actual = await File.ReadAllBytesAsync(task.FullPath);
+            Assert(Sha256(actual) == expectedSmallHash, "SHA-256 mismatch under rate limiter");
+        }
+        finally
+        {
+            Directory.Delete(tmpDir, true);
+        }
+    }
+
+    private static async Task TestRefreshExpiredUrlAndResume()
+    {
+        using var server = new LocalTestServer(Payload, supportRange: true, chunkDelayMs: 25);
+        var tmpDir = CreateTempDir();
+        try
+        {
+            var mgr = new DownloadManager(
+                new AppSettings { DefaultSaveDirectory = tmpDir, DefaultThreads = 4 },
+                Path.Combine(tmpDir, "tasks.json"));
+
+            var task = mgr.AddTask($"{server.BaseUrl}/files/expired.bin", saveDirectory: tmpDir, fileName: "refreshed.bin", threadCount: 4, autoStart: true);
+
+            // 等待下载到一定进度后暂停
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (task.DownloadedBytes < 128 * 1024 && DateTime.UtcNow < deadline)
+                await Task.Delay(30);
+
+            await mgr.PauseTaskAsync(task);
+            Assert(task.Status == DownloadStatus.Paused, $"Expected Paused, got {task.Status}");
+            long beforeResume = task.DownloadedBytes;
+            Assert(beforeResume > 0 && beforeResume < Payload.Length, "Expected partial download before refresh");
+
+            // 模拟旧 URL 失效后，用新 URL 刷新地址并继续断点续传
+            await mgr.RefreshTaskAddressAsync(task, $"{server.BaseUrl}/files/new_signed_url.bin", newCookie: "fresh=1", autoResume: true);
+
+            var finishDeadline = DateTime.UtcNow.AddSeconds(15);
+            while (task.Status != DownloadStatus.Completed && task.Status != DownloadStatus.Error && DateTime.UtcNow < finishDeadline)
+                await Task.Delay(50);
+
+            Assert(task.Status == DownloadStatus.Completed, $"Expected Completed after URL refresh, got {task.Status} ({task.StatusMessage})");
+            var actual = await File.ReadAllBytesAsync(task.FullPath);
+            Assert(Sha256(actual) == ExpectedHash, "SHA-256 mismatch after URL refresh resume");
+        }
+        finally
+        {
+            Directory.Delete(tmpDir, true);
+        }
+    }
+
+    private static async Task TestAsyncRestartAndDeleteNoRace()
+    {
+        using var server = new LocalTestServer(Payload, supportRange: true, chunkDelayMs: 30);
+        var tmpDir = CreateTempDir();
+        try
+        {
+            var mgr = new DownloadManager(
+                new AppSettings { DefaultSaveDirectory = tmpDir, DefaultThreads = 4 },
+                Path.Combine(tmpDir, "tasks.json"));
+
+            var task = mgr.AddTask($"{server.BaseUrl}/files/race.bin", saveDirectory: tmpDir, fileName: "race.bin", threadCount: 4, autoStart: true);
+            await Task.Delay(120);
+
+            // 在下载进行中直接异步重启，验证不会因句柄占用或 _activeDownloads 未清理而失败
+            await mgr.RestartTaskAsync(task);
+            await Task.Delay(120);
+            Assert(task.Status is DownloadStatus.Downloading or DownloadStatus.Connecting or DownloadStatus.Completed,
+                $"Expected active status after RestartTaskAsync, got {task.Status}");
+
+            // 在下载进行中直接异步删除任务与临时文件
+            var tempPath = task.TempPath;
+            await mgr.DeleteTaskAsync(task, deleteFiles: true);
+            Assert(!mgr.Tasks.Contains(task), "Expected task removed from list");
+            Assert(!File.Exists(tempPath), "Expected .fastdm temp file cleanly deleted after handle closed");
+        }
+        finally
+        {
+            Directory.Delete(tmpDir, true);
+        }
+    }
+
+    private static Task TestProxyConfigFormatting()
+    {
+        var s = new AppSettings { UseProxy = true, ProxyProtocol = "socks5", ProxyHost = "127.0.0.1", ProxyPort = 10808, ProxyUsername = "alice", ProxyPassword = "pw" };
+        Assert(s.GetProxyAddress() == "socks5://127.0.0.1:10808", $"Unexpected socks5 proxy: {s.GetProxyAddress()}");
+        using var client = DownloadEngine.CreateHttpClient(new EngineOptions(ProxyAddress: s.GetProxyAddress(), ProxyUsername: s.ProxyUsername, ProxyPassword: s.ProxyPassword));
+        Assert(client is not null, "Expected HttpClient with SOCKS5 + credentials");
+
+        s.ProxyProtocol = "http";
+        s.ProxyPort = 7890;
+        Assert(s.GetProxyAddress() == "http://127.0.0.1:7890", $"Unexpected http proxy: {s.GetProxyAddress()}");
+        return Task.CompletedTask;
     }
 
     private static string CreateTempDir()

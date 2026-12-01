@@ -8,6 +8,10 @@
         WindowStartupLocation="CenterScreen"
         Background="{StaticResource SurfaceBrush}">
 
+    <Window.TaskbarItemInfo>
+        <TaskbarItemInfo x:Name="TaskbarProgress" ProgressState="None" ProgressValue="0"/>
+    </Window.TaskbarItemInfo>
+
     <DockPanel>
         <!-- 顶部 IDM 风格工具栏 -->
         <Border DockPanel.Dock="Top" Background="White" BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="0,0,0,1" Padding="12,8">
@@ -102,6 +106,7 @@
                             <ContextMenu>
                                 <MenuItem Header="▶ 开始 / 断点续传" Click="ResumeSelected_Click"/>
                                 <MenuItem Header="⏸ 暂停" Click="PauseSelected_Click"/>
+                                <MenuItem Header="🔗 刷新失效下载地址" Click="RefreshUrl_Click"/>
                                 <MenuItem Header="🔄 重新下载" Click="RestartSelected_Click"/>
                                 <Separator/>
                                 <MenuItem Header="📄 打开文件" Click="OpenFile_Click"/>

@@ -1,6 +1,7 @@
 const DEFAULT_SETTINGS = {
   enabled: true,
   bridgePort: 16888,
+  bridgeToken: "",
   minSizeMb: 0,
   altBypassEnabled: true,
   extWhitelist: "",
@@ -22,6 +23,7 @@ async function getSettings() {
   return {
     enabled: Boolean(stored.enabled),
     bridgePort: Number(stored.bridgePort) || DEFAULT_SETTINGS.bridgePort,
+    bridgeToken: String(stored.bridgeToken || "").trim(),
     minSizeMb: Number(stored.minSizeMb) || 0,
     altBypassEnabled: stored.altBypassEnabled !== false,
     extWhitelist: String(stored.extWhitelist || ""),
@@ -94,13 +96,15 @@ async function getCookieHeader(url) {
   }
 }
 
-async function sendToFastDM(payload, bridgePort) {
+async function sendToFastDM(payload, bridgePort, bridgeToken) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 2500);
   try {
+    const headers = { "Content-Type": "application/json" };
+    if (bridgeToken) headers["X-FastDM-Token"] = bridgeToken;
     const resp = await fetch(`http://127.0.0.1:${bridgePort}/api/download`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify(payload),
       signal: controller.signal
     });
@@ -166,7 +170,8 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
           cookies,
           user_agent: navigator.userAgent || ""
         },
-        settings.bridgePort
+        settings.bridgePort,
+        settings.bridgeToken
       );
 
       if (accepted) {
@@ -209,6 +214,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       cookies,
       user_agent: navigator.userAgent || ""
     },
-    settings.bridgePort
+    settings.bridgePort,
+    settings.bridgeToken
   );
 });

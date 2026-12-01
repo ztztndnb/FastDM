@@ -40,6 +40,24 @@ public sealed class DownloadTaskItem : INotifyPropertyChanged
     public DateTime CreatedAt { get; set; } = DateTime.Now;
     public List<ChunkState> Chunks { get; set; } = new();
 
+    [JsonIgnore]
+    public object ChunksSyncRoot { get; } = new();
+
+    public List<ChunkState> SnapshotChunks()
+    {
+        lock (ChunksSyncRoot)
+        {
+            return Chunks.Select(c => new ChunkState
+            {
+                Index = c.Index,
+                Start = c.Start,
+                End = c.End,
+                Current = c.Current,
+                Status = c.Status
+            }).ToList();
+        }
+    }
+
     private string _fileName = string.Empty;
     private long _totalSize = -1;
     private long _downloadedBytes;

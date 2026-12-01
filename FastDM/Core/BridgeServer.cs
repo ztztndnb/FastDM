@@ -1,5 +1,6 @@
 using System.IO;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -14,6 +15,7 @@ public sealed class BridgeServer : IDisposable
 {
     private readonly Func<BrowserDownloadRequest, object> _onDownload;
     private readonly Func<object> _onPing;
+    private readonly Func<string?>? _tokenProvider;
     private HttpListener? _listener;
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
@@ -23,10 +25,12 @@ public sealed class BridgeServer : IDisposable
 
     public BridgeServer(
         Func<BrowserDownloadRequest, object> onDownload,
-        Func<object> onPing)
+        Func<object> onPing,
+        Func<string?>? tokenProvider = null)
     {
         _onDownload = onDownload;
         _onPing = onPing;
+        _tokenProvider = tokenProvider;
     }
 
     public void Start(int port)
@@ -84,19 +88,60 @@ public sealed class BridgeServer : IDisposable
         }
     }
 
+    public static bool IsAllowedOrigin(string? origin)
+    {
+        if (string.IsNullOrWhiteSpace(origin))
+            return true; // 无 Origin 的本机 CLI/测试工具放行
+        var o = origin.Trim();
+        return o.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase) ||
+               o.StartsWith("edge-extension://", StringComparison.OrdinalIgnoreCase) ||
+               o.StartsWith("extension://", StringComparison.OrdinalIgnoreCase) ||
+               o.StartsWith("moz-extension://", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool IsAuthorizedToken(HttpListenerRequest req)
+    {
+        var expected = _tokenProvider?.Invoke()?.Trim();
+        if (string.IsNullOrEmpty(expected))
+            return true;
+
+        var provided = req.Headers["X-FastDM-Token"]?.Trim() ?? string.Empty;
+        var expectedBytes = Encoding.UTF8.GetBytes(expected);
+        var providedBytes = Encoding.UTF8.GetBytes(provided);
+        return expectedBytes.Length == providedBytes.Length &&
+               CryptographicOperations.FixedTimeEquals(expectedBytes, providedBytes);
+    }
+
     private async Task HandleContextAsync(HttpListenerContext ctx)
     {
         var req = ctx.Request;
         var resp = ctx.Response;
         try
         {
-            resp.Headers["Access-Control-Allow-Origin"] = "*";
+            var origin = req.Headers["Origin"];
+            if (!IsAllowedOrigin(origin))
+            {
+                await WriteJsonAsync(resp, 403, new { ok = false, error = "拒绝来自普通网页的跨站访问" });
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(origin))
+            {
+                resp.Headers["Access-Control-Allow-Origin"] = origin;
+                resp.Headers["Vary"] = "Origin";
+            }
             resp.Headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS";
-            resp.Headers["Access-Control-Allow-Headers"] = "Content-Type";
+            resp.Headers["Access-Control-Allow-Headers"] = "Content-Type, X-FastDM-Token";
 
             if (req.HttpMethod == "OPTIONS")
             {
                 await WriteJsonAsync(resp, 200, new { ok = true });
+                return;
+            }
+
+            if (!IsAuthorizedToken(req))
+            {
+                await WriteJsonAsync(resp, 401, new { ok = false, error = "Bridge Token 校验失败" });
                 return;
             }
 
