@@ -1,4 +1,5 @@
 using System.Windows;
+using FastDM.Core;
 using FastDM.Models;
 using Microsoft.Win32;
 
@@ -15,6 +16,7 @@ public partial class AddDownloadWindow : Window
     public AddDownloadWindow(AppSettings settings, string? initialUrl = null, string? initialFileName = null)
     {
         InitializeComponent();
+        ThemeManager.ApplyWindowTitleBarTheme(this);
         UrlBox.Text = initialUrl ?? string.Empty;
         FileNameBox.Text = initialFileName ?? string.Empty;
         SaveDirBox.Text = settings.DefaultSaveDirectory;

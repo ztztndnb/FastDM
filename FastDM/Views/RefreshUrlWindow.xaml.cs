@@ -1,4 +1,5 @@
 using System.Windows;
+using FastDM.Core;
 using FastDM.Models;
 
 namespace FastDM.Views;
@@ -13,6 +14,7 @@ public partial class RefreshUrlWindow : Window
     public RefreshUrlWindow(DownloadTaskItem task, string? suggestedUrl = null)
     {
         InitializeComponent();
+        ThemeManager.ApplyWindowTitleBarTheme(this);
         TaskSummaryText.Text = $"任务：{task.FileName}  （已下载 {DownloadTaskItem.FormatBytes(task.DownloadedBytes)} / {task.TotalSizeDisplay}）";
         NewUrlBox.Text = !string.IsNullOrWhiteSpace(suggestedUrl) ? suggestedUrl : task.Url;
         if (task.ExtraHeaders.TryGetValue("Referer", out var referer))

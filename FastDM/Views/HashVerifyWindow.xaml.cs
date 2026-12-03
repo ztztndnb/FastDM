@@ -15,6 +15,7 @@ public partial class HashVerifyWindow : Window
     public HashVerifyWindow(string filePath)
     {
         InitializeComponent();
+        ThemeManager.ApplyWindowTitleBarTheme(this);
         _filePath = filePath;
         FileInfoText.Text = $"文件：{Path.GetFileName(filePath)}  ({filePath})";
         Loaded += HashVerifyWindow_Loaded;

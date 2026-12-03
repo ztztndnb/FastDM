@@ -28,6 +28,7 @@ public sealed class AppSettings
     public bool MinimizeToTrayOnClose { get; set; } = true;
     public bool MonitorClipboard { get; set; } = true;
     public bool OrganizeByCategory { get; set; } = false;
+    public bool DarkMode { get; set; } = false;
 
     public string? GetProxyAddress()
     {

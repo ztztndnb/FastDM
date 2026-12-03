@@ -3,102 +3,135 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="FastDM 设置"
         Icon="pack://application:,,,/Assets/app.ico"
-        Height="615" Width="560"
+        Height="430" Width="560"
         ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner"
-        Background="#F8FAFC">
+        Background="{DynamicResource WindowBgBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}">
 
     <DockPanel Margin="16">
-        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
             <Button Content="保存设置" Style="{StaticResource PrimaryButtonStyle}" Width="96" IsDefault="True" Click="Save_Click"/>
             <Button Content="取消" Style="{StaticResource ToolbarButtonStyle}" Width="80" Margin="0" IsCancel="True"/>
         </StackPanel>
 
-        <StackPanel>
-            <!-- 常规下载设置 -->
-            <GroupBox Header="下载引擎与限速" Padding="10" Margin="0,0,0,10">
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                    </Grid.RowDefinitions>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="110"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
+        <Border Background="{DynamicResource CardBgBrush}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="12">
+            <TabControl>
+                <!-- Tab 1: 下载与限速 -->
+                <TabItem Header="下载与限速">
+                    <Grid Margin="6,14,6,6">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="118"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
 
-                    <TextBlock Grid.Row="0" Grid.Column="0" Text="默认保存目录：" VerticalAlignment="Center" Margin="0,4"/>
-                    <TextBox x:Name="SaveDirBox" Grid.Row="0" Grid.Column="1" Padding="5,3" Margin="0,4,6,4"/>
-                    <Button Grid.Row="0" Grid.Column="2" Content="浏览..." Padding="10,3" Margin="0,4" Click="BrowseDir_Click"/>
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="默认保存目录：" VerticalAlignment="Center" Margin="0,7"/>
+                        <TextBox x:Name="SaveDirBox" Grid.Row="0" Grid.Column="1" Margin="0,7,8,7"/>
+                        <Button Grid.Row="0" Grid.Column="2" Content="浏览..." Style="{StaticResource ToolbarButtonStyle}" Margin="0,7" Click="BrowseDir_Click"/>
 
-                    <TextBlock Grid.Row="1" Grid.Column="0" Text="默认线程数：" VerticalAlignment="Center" Margin="0,4"/>
-                    <StackPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,4">
-                        <TextBox x:Name="ThreadsBox" Width="60" Padding="5,3"/>
-                        <TextBlock Text="同时下载任务数：" VerticalAlignment="Center" Margin="18,0,6,0"/>
-                        <TextBox x:Name="ConcurrentBox" Width="60" Padding="5,3"/>
-                    </StackPanel>
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="默认线程数：" VerticalAlignment="Center" Margin="0,7"/>
+                        <StackPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,7">
+                            <TextBox x:Name="ThreadsBox" Width="72"/>
+                            <TextBlock Text="同时下载任务数：" VerticalAlignment="Center" Margin="24,0,8,0"/>
+                            <TextBox x:Name="ConcurrentBox" Width="72"/>
+                        </StackPanel>
 
-                    <TextBlock Grid.Row="2" Grid.Column="0" Text="断线重连次数：" VerticalAlignment="Center" Margin="0,4"/>
-                    <StackPanel Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,4">
-                        <TextBox x:Name="RetriesBox" Width="60" Padding="5,3"/>
-                        <TextBlock Text="超时时间(秒)：" VerticalAlignment="Center" Margin="18,0,6,0"/>
-                        <TextBox x:Name="TimeoutBox" Width="60" Padding="5,3"/>
-                    </StackPanel>
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="断线重连次数：" VerticalAlignment="Center" Margin="0,7"/>
+                        <StackPanel Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,7">
+                            <TextBox x:Name="RetriesBox" Width="72"/>
+                            <TextBlock Text="超时时间(秒)：" VerticalAlignment="Center" Margin="24,0,8,0"/>
+                            <TextBox x:Name="TimeoutBox" Width="72"/>
+                        </StackPanel>
 
-                    <TextBlock Grid.Row="3" Grid.Column="0" Text="全局限速(KB/s)：" VerticalAlignment="Center" Margin="0,4"/>
-                    <StackPanel Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,4">
-                        <TextBox x:Name="MaxSpeedBox" Width="90" Padding="5,3"/>
-                        <TextBlock Text="0 表示不限速（例如填 2048 表示限制为 2 MB/s）" VerticalAlignment="Center" FontSize="11.5" Foreground="#607080" Margin="10,0,0,0"/>
-                    </StackPanel>
-                </Grid>
-            </GroupBox>
+                        <TextBlock Grid.Row="3" Grid.Column="0" Text="全局限速(KB/s)：" VerticalAlignment="Center" Margin="0,7"/>
+                        <StackPanel Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,7">
+                            <TextBox x:Name="MaxSpeedBox" Width="96"/>
+                            <TextBlock Text="0 表示不限速（如 2048 = 2 MB/s）" VerticalAlignment="Center" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="10,0,0,0"/>
+                        </StackPanel>
 
-            <!-- 代理端口设置 -->
-            <GroupBox Header="代理设置（支持 HTTP / SOCKS5 与认证）" Padding="10" Margin="0,0,0,10">
-                <StackPanel>
-                    <CheckBox x:Name="UseProxyCheck" Content="启用代理服务器" Margin="0,0,0,8" Checked="ProxyCheck_Changed" Unchecked="ProxyCheck_Changed"/>
-                    <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                        <TextBlock Text="协议：" VerticalAlignment="Center"/>
-                        <ComboBox x:Name="ProxyProtocolBox" Width="95" Margin="4,0,12,0" SelectedIndex="0">
-                            <ComboBoxItem Tag="http" Content="HTTP/HTTPS"/>
-                            <ComboBoxItem Tag="socks5" Content="SOCKS5"/>
-                        </ComboBox>
-                        <TextBlock Text="主机：" VerticalAlignment="Center"/>
-                        <TextBox x:Name="ProxyHostBox" Width="135" Padding="5,3" Margin="4,0,12,0"/>
-                        <TextBlock Text="端口：" VerticalAlignment="Center"/>
-                        <TextBox x:Name="ProxyPortBox" Width="68" Padding="5,3" Margin="4,0,0,0"/>
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="用户名(可选)：" VerticalAlignment="Center"/>
-                        <TextBox x:Name="ProxyUserBox" Width="130" Padding="5,3" Margin="4,0,12,0"/>
-                        <TextBlock Text="密码(可选)：" VerticalAlignment="Center"/>
-                        <PasswordBox x:Name="ProxyPassBox" Width="130" Padding="5,3" Margin="4,0,0,0"/>
-                    </StackPanel>
-                </StackPanel>
-            </GroupBox>
+                        <CheckBox x:Name="OrganizeByCategoryCheck" Grid.Row="4" Grid.Column="0" Grid.ColumnSpan="3"
+                                  Content="按文件分类自动归档到子文件夹（Compressed / Programs / Video / Documents / Other）"
+                                  Margin="0,12,0,0"/>
+                    </Grid>
+                </TabItem>
 
-            <!-- 浏览器接管与系统行为 -->
-            <GroupBox Header="浏览器接管与系统行为" Padding="10">
-                <StackPanel>
-                    <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                        <CheckBox x:Name="BridgeEnableCheck" Content="启用本地接管服务" VerticalAlignment="Center" Margin="0,0,16,0"/>
-                        <TextBlock Text="监听端口：" VerticalAlignment="Center"/>
-                        <TextBox x:Name="BridgePortBox" Width="75" Padding="5,3" Margin="4,0,0,0"/>
+                <!-- Tab 2: 代理设置 -->
+                <TabItem Header="代理设置">
+                    <Grid Margin="6,14,6,6">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="105"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <CheckBox x:Name="UseProxyCheck" Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="2"
+                                  Content="启用代理服务器（支持 HTTP / HTTPS 与 SOCKS5）"
+                                  FontWeight="SemiBold" Margin="0,4,0,12"
+                                  Checked="ProxyCheck_Changed" Unchecked="ProxyCheck_Changed"/>
+
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="代理协议：" VerticalAlignment="Center" Margin="0,7"/>
+                        <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Margin="0,7">
+                            <ComboBox x:Name="ProxyProtocolBox" Width="120" SelectedIndex="0">
+                                <ComboBoxItem Tag="http" Content="HTTP / HTTPS"/>
+                                <ComboBoxItem Tag="socks5" Content="SOCKS5"/>
+                            </ComboBox>
+                        </StackPanel>
+
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="主机与端口：" VerticalAlignment="Center" Margin="0,7"/>
+                        <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Margin="0,7">
+                            <TextBox x:Name="ProxyHostBox" Width="210" Margin="0,0,10,0"/>
+                            <TextBlock Text=":" VerticalAlignment="Center" Margin="0,0,10,0" FontWeight="Bold"/>
+                            <TextBox x:Name="ProxyPortBox" Width="90"/>
+                        </StackPanel>
+
+                        <TextBlock Grid.Row="3" Grid.Column="0" Text="认证(可选)：" VerticalAlignment="Center" Margin="0,7"/>
+                        <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Margin="0,7">
+                            <TextBox x:Name="ProxyUserBox" Width="155" Margin="0,0,10,0" ToolTip="代理用户名（无认证请留空）"/>
+                            <PasswordBox x:Name="ProxyPassBox" Width="155" ToolTip="代理密码（无认证请留空）"/>
+                        </StackPanel>
+                    </Grid>
+                </TabItem>
+
+                <!-- Tab 3: 浏览器接管与常规 -->
+                <TabItem Header="浏览器接管与常规">
+                    <StackPanel Margin="6,14,6,6">
+                        <StackPanel Orientation="Horizontal" Margin="0,4,0,10">
+                            <CheckBox x:Name="BridgeEnableCheck" Content="启用本地浏览器接管服务" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,18,0"/>
+                            <TextBlock Text="监听端口：" VerticalAlignment="Center"/>
+                            <TextBox x:Name="BridgePortBox" Width="82" Margin="6,0,0,0"/>
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+                            <TextBlock Text="配对 Token(可选)：" VerticalAlignment="Center"/>
+                            <TextBox x:Name="BridgeTokenBox" Width="230" Margin="6,0,8,0" ToolTip="留空仅拦截普通网页跨站；填写后浏览器插件需填相同 Token"/>
+                            <Button Content="随机生成" Style="{StaticResource ToolbarButtonStyle}" Margin="0" Click="GenerateToken_Click"/>
+                        </StackPanel>
+
+                        <Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,0,0,12"/>
+
+                        <CheckBox x:Name="AutoStartBrowserCheck" Content="浏览器接管到下载时自动开始（取消勾选则弹出新建对话框）" Margin="0,0,0,10"/>
+                        <CheckBox x:Name="MinimizeToTrayCheck" Content="点击关闭按钮时最小化到系统托盘（后台继续下载与接管）" Margin="0,0,0,10"/>
+                        <CheckBox x:Name="MonitorClipboardCheck" Content="后台自动监听剪贴板中的可下载文件链接"/>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                        <TextBlock Text="配对 Token(可选)：" VerticalAlignment="Center"/>
-                        <TextBox x:Name="BridgeTokenBox" Width="220" Padding="5,3" Margin="4,0,8,0" ToolTip="留空仅拦截网页跨站；填写后浏览器插件需填相同 Token"/>
-                        <Button Content="随机生成" Padding="8,3" Click="GenerateToken_Click"/>
-                    </StackPanel>
-                    <CheckBox x:Name="AutoStartBrowserCheck" Content="浏览器接管到下载时自动开始（取消勾选则弹出新建对话框）" Margin="0,0,0,6"/>
-                    <CheckBox x:Name="MinimizeToTrayCheck" Content="点击关闭按钮时最小化到系统托盘（后台继续下载与接管）" Margin="0,0,0,6"/>
-                    <CheckBox x:Name="MonitorClipboardCheck" Content="后台自动监听剪贴板中的可下载文件链接" Margin="0,0,0,6"/>
-                    <CheckBox x:Name="OrganizeByCategoryCheck" Content="按文件分类自动归档到子文件夹（Compressed / Programs / Video / Documents / Other）"/>
-                </StackPanel>
-            </GroupBox>
-        </StackPanel>
+                </TabItem>
+            </TabControl>
+        </Border>
     </DockPanel>
 </Window>

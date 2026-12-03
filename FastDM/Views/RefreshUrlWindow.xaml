@@ -3,45 +3,52 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="刷新失效下载地址（保留断点续传）"
         Icon="pack://application:,,,/Assets/app.ico"
-        Height="320" Width="580"
+        Height="340" Width="590"
         ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner"
-        Background="#F8FAFC">
+        Background="{DynamicResource WindowBgBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}">
 
-    <Grid Margin="16">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="95"/>
-            <ColumnDefinition Width="*"/>
-        </Grid.ColumnDefinitions>
-
-        <TextBlock x:Name="TaskSummaryText" Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="2"
-                   FontWeight="SemiBold" FontSize="12.5" Foreground="#37474F" Margin="0,0,0,10"
-                   TextTrimming="CharacterEllipsis"/>
-
-        <TextBlock Grid.Row="1" Grid.Column="0" Text="新下载地址：" VerticalAlignment="Center" Margin="0,5"/>
-        <TextBox x:Name="NewUrlBox" Grid.Row="1" Grid.Column="1" Padding="6,4" Margin="0,5"/>
-
-        <TextBlock Grid.Row="2" Grid.Column="0" Text="新 Referer：" VerticalAlignment="Center" Margin="0,5"/>
-        <TextBox x:Name="RefererBox" Grid.Row="2" Grid.Column="1" Padding="6,4" Margin="0,5" ToolTip="可选，留空保持原样"/>
-
-        <TextBlock Grid.Row="3" Grid.Column="0" Text="新 Cookie：" VerticalAlignment="Center" Margin="0,5"/>
-        <TextBox x:Name="CookieBox" Grid.Row="3" Grid.Column="1" Padding="6,4" Margin="0,5" ToolTip="可选，留空保持原样"/>
-
-        <CheckBox x:Name="ResumeNowCheck" Grid.Row="4" Grid.Column="1"
-                  Content="更新后立即保留 .fastdm 断点继续下载" IsChecked="True" Margin="0,8,0,0"/>
-
-        <StackPanel Grid.Row="6" Grid.Column="0" Grid.ColumnSpan="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+    <DockPanel Margin="16">
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
             <Button Content="更新并续传" Style="{StaticResource PrimaryButtonStyle}" Width="105" IsDefault="True" Click="Ok_Click"/>
             <Button Content="取消" Style="{StaticResource ToolbarButtonStyle}" Width="80" Margin="0" IsCancel="True"/>
         </StackPanel>
-    </Grid>
+
+        <Border Background="{DynamicResource CardBgBrush}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="14">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="92"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <TextBlock x:Name="TaskSummaryText" Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="2"
+                           FontWeight="SemiBold" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,10"
+                           TextTrimming="CharacterEllipsis"/>
+
+                <TextBlock Grid.Row="1" Grid.Column="0" Text="新下载地址：" VerticalAlignment="Center" Margin="0,5"/>
+                <TextBox x:Name="NewUrlBox" Grid.Row="1" Grid.Column="1" Margin="0,5"/>
+
+                <TextBlock Grid.Row="2" Grid.Column="0" Text="新 Referer：" VerticalAlignment="Center" Margin="0,5"/>
+                <TextBox x:Name="RefererBox" Grid.Row="2" Grid.Column="1" Margin="0,5" ToolTip="可选，留空保持原样"/>
+
+                <TextBlock Grid.Row="3" Grid.Column="0" Text="新 Cookie：" VerticalAlignment="Center" Margin="0,5"/>
+                <TextBox x:Name="CookieBox" Grid.Row="3" Grid.Column="1" Margin="0,5" ToolTip="可选，留空保持原样"/>
+
+                <CheckBox x:Name="ResumeNowCheck" Grid.Row="4" Grid.Column="1"
+                          Content="更新后立即保留 .fastdm 断点继续下载" IsChecked="True" Margin="0,10,0,0"/>
+            </Grid>
+        </Border>
+    </DockPanel>
 </Window>

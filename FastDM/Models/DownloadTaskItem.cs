@@ -73,7 +73,10 @@ public sealed class DownloadTaskItem : INotifyPropertyChanged
         set
         {
             if (SetField(ref _fileName, value))
+            {
                 OnPropertyChanged(nameof(Category));
+                OnPropertyChanged(nameof(FileTypeTag));
+            }
         }
     }
 
@@ -87,6 +90,7 @@ public sealed class DownloadTaskItem : INotifyPropertyChanged
                 OnPropertyChanged(nameof(TotalSizeDisplay));
                 OnPropertyChanged(nameof(ProgressPercent));
                 OnPropertyChanged(nameof(ProgressDisplay));
+                OnPropertyChanged(nameof(SubtitleDisplay));
             }
         }
     }
@@ -100,6 +104,7 @@ public sealed class DownloadTaskItem : INotifyPropertyChanged
             {
                 OnPropertyChanged(nameof(ProgressPercent));
                 OnPropertyChanged(nameof(ProgressDisplay));
+                OnPropertyChanged(nameof(SubtitleDisplay));
             }
         }
     }
@@ -142,7 +147,13 @@ public sealed class DownloadTaskItem : INotifyPropertyChanged
         set
         {
             if (SetField(ref _status, value))
+            {
                 OnPropertyChanged(nameof(StatusDisplay));
+                OnPropertyChanged(nameof(IsActive));
+                OnPropertyChanged(nameof(CanTogglePauseResume));
+                OnPropertyChanged(nameof(SpeedDisplay));
+                OnPropertyChanged(nameof(EtaDisplay));
+            }
         }
     }
 
@@ -217,6 +228,39 @@ public sealed class DownloadTaskItem : INotifyPropertyChanged
 
     [JsonIgnore]
     public FileCategory Category => ClassifyCategory(FileName);
+
+    [JsonIgnore]
+    public bool IsActive => Status is DownloadStatus.Downloading or DownloadStatus.Connecting or DownloadStatus.Reconnecting or DownloadStatus.Queued;
+
+    [JsonIgnore]
+    public bool CanTogglePauseResume => Status != DownloadStatus.Completed;
+
+    [JsonIgnore]
+    public string FileTypeTag
+    {
+        get
+        {
+            var ext = Path.GetExtension(FileName).TrimStart('.').ToUpperInvariant();
+            if (string.IsNullOrEmpty(ext))
+                return "FILE";
+            return ext.Length > 4 ? ext[..4] : ext;
+        }
+    }
+
+    [JsonIgnore]
+    public string SubtitleDisplay
+    {
+        get
+        {
+            string host = string.Empty;
+            if (Uri.TryCreate(Url, UriKind.Absolute, out var uri))
+                host = uri.Host;
+            var sizeInfo = TotalSize > 0
+                ? $"{FormatBytes(DownloadedBytes)} / {FormatBytes(TotalSize)}"
+                : FormatBytes(DownloadedBytes);
+            return string.IsNullOrEmpty(host) ? sizeInfo : $"{sizeInfo} · {host}";
+        }
+    }
 
     public static FileCategory ClassifyCategory(string fileName)
     {

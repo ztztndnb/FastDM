@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Controls;
+using FastDM.Core;
 using FastDM.Models;
 using Microsoft.Win32;
 
@@ -9,10 +10,13 @@ namespace FastDM.Views;
 public partial class SettingsWindow : Window
 {
     public AppSettings UpdatedSettings { get; private set; }
+    private readonly bool _preserveDarkMode;
 
     public SettingsWindow(AppSettings current)
     {
         InitializeComponent();
+        ThemeManager.ApplyWindowTitleBarTheme(this);
+        _preserveDarkMode = current.DarkMode;
         UpdatedSettings = new AppSettings
         {
             DefaultSaveDirectory = current.DefaultSaveDirectory,
@@ -153,7 +157,8 @@ public partial class SettingsWindow : Window
             AutoStartBrowserDownloads = AutoStartBrowserCheck.IsChecked == true,
             MinimizeToTrayOnClose = MinimizeToTrayCheck.IsChecked == true,
             MonitorClipboard = MonitorClipboardCheck.IsChecked == true,
-            OrganizeByCategory = OrganizeByCategoryCheck.IsChecked == true
+            OrganizeByCategory = OrganizeByCategoryCheck.IsChecked == true,
+            DarkMode = _preserveDarkMode
         };
 
         DialogResult = true;

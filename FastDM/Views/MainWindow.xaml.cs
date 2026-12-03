@@ -39,6 +39,7 @@ public partial class MainWindow : Window
     private readonly BridgeServer _bridgeServer;
     private readonly ICollectionView _taskView;
     private readonly DispatcherTimer _uiTimer;
+    private readonly DispatcherTimer _toastTimer;
     private readonly TrayIconService _trayIcon;
     private readonly HashSet<string> _notifiedCompletedIds = new();
     private readonly Queue<double> _speedHistory = new();
@@ -55,13 +56,18 @@ public partial class MainWindow : Window
     private bool _isRealExit;
     private bool _isExitingInProgress;
     private bool _shownTrayTipOnce;
+    private bool _isDetailCollapsed;
+    private GridLength _lastExpandedDetailHeight = new(215);
 
     public MainWindow(bool startMinimized = false)
     {
         InitializeComponent();
-        Title = $"FastDM v{UpdateChecker.CurrentVersion} - 高性能多线程下载器 (IDM 风格)";
+        Title = $"FastDM v{UpdateChecker.CurrentVersion} - 高性能多线程下载器";
 
         _manager = new DownloadManager();
+        ThemeManager.ApplyTheme(_manager.Settings.DarkMode);
+        UpdateThemeIcon();
+
         foreach (var existing in _manager.Tasks.Where(t => t.Status == DownloadStatus.Completed))
             _notifiedCompletedIds.Add(existing.Id);
 
@@ -74,6 +80,8 @@ public partial class MainWindow : Window
                 {
                     if (!IsVisible || WindowState == WindowState.Minimized)
                         _trayIcon?.ShowBalloon("FastDM 下载完成", task.FileName);
+                    else
+                        ShowToast($"下载完成：{task.FileName}");
                 });
             }
         };
@@ -119,8 +127,16 @@ public partial class MainWindow : Window
         });
         _trayIcon.ExitRequested += () => Dispatcher.BeginInvoke(ExitApplication);
 
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2600) };
+        _toastTimer.Tick += (_, _) =>
+        {
+            _toastTimer.Stop();
+            ToastBorder.Visibility = Visibility.Collapsed;
+        };
+
         RefreshSettingsBadges();
         ApplyBridgeSetting();
+        RefreshCountsAndEmptyState();
 
         _uiTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _uiTimer.Tick += (_, _) => RefreshLiveUi();
@@ -131,7 +147,6 @@ public partial class MainWindow : Window
 
         if (startMinimized)
         {
-            // 确保句柄创建以启用剪贴板监听，同时窗口静默驻留托盘
             ShowInTaskbar = false;
             WindowState = WindowState.Minimized;
             Loaded += (_, _) =>
@@ -145,6 +160,7 @@ public partial class MainWindow : Window
 
     private void MainWindow_SourceInitialized(object? sender, EventArgs e)
     {
+        ThemeManager.ApplyWindowTitleBarTheme(this);
         var handle = new WindowInteropHelper(this).Handle;
         _hwndSource = HwndSource.FromHwnd(handle);
         if (_hwndSource is not null)
@@ -162,6 +178,128 @@ public partial class MainWindow : Window
             Dispatcher.BeginInvoke(HandleClipboardUpdate);
         }
         return IntPtr.Zero;
+    }
+
+    private void ShowToast(string message)
+    {
+        ToastText.Text = message;
+        ToastBorder.Visibility = Visibility.Visible;
+        _toastTimer.Stop();
+        _toastTimer.Start();
+    }
+
+    private void ToggleTheme_Click(object sender, RoutedEventArgs e)
+    {
+        _manager.Settings.DarkMode = !_manager.Settings.DarkMode;
+        _manager.Settings.Save();
+        ThemeManager.ApplyTheme(_manager.Settings.DarkMode);
+        UpdateThemeIcon();
+        DrawSpeedChart(_speedHistory.Count > 0 ? _speedHistory.Last() : 0);
+        ShowToast(_manager.Settings.DarkMode ? "已切换至深色模式" : "已切换至浅色模式");
+    }
+
+    private void UpdateThemeIcon()
+    {
+        // 深色模式下显示太阳图标，浅色模式下显示月亮图标
+        ThemeIconPath.Data = Geometry.Parse(
+            _manager.Settings.DarkMode
+                ? "M12,7 A5,5 0 1,0 12,17 A5,5 0 1,0 12,7 Z M11,1 H13 V4 H11 Z M11,20 H13 V23 H11 Z M4.22,5.64 L5.64,4.22 L7.76,6.34 L6.34,7.76 Z M16.24,17.66 L17.66,16.24 L19.78,18.36 L18.36,19.78 Z M1,11 H4 V13 H1 Z M20,11 H23 V13 H20 Z M6.34,16.24 L7.76,17.66 L5.64,19.78 L4.22,18.36 Z M18.36,4.22 L19.78,5.64 L17.66,7.76 L16.24,6.34 Z"
+                : "M12,3 A9,9 0 1,0 21,12 C21,11.54 20.96,11.09 20.89,10.65 A7,7 0 0,1 13.35,3.11 C12.91,3.04 12.46,3 12,3 Z");
+    }
+
+    private void ToggleProxyQuick_Click(object sender, RoutedEventArgs e)
+    {
+        _manager.Settings.UseProxy = !_manager.Settings.UseProxy;
+        _manager.UpdateSettings(_manager.Settings);
+        RefreshSettingsBadges();
+        var proxy = _manager.Settings.GetProxyAddress();
+        ShowToast(proxy is not null ? $"代理已启用：{proxy}" : "代理已关闭（切换为直连）");
+    }
+
+    private void ToggleDetailPanel_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_isDetailCollapsed)
+        {
+            _lastExpandedDetailHeight = DetailPanelRow.Height;
+            DetailPanelRow.Height = new GridLength(36);
+            _isDetailCollapsed = true;
+            DetailChevronPath.Data = Geometry.Parse("M7.41,15.41 L12,10.83 L16.59,15.41 L18,14 L12,8 L6,14 Z");
+        }
+        else
+        {
+            DetailPanelRow.Height = _lastExpandedDetailHeight.Value < 120 ? new GridLength(215) : _lastExpandedDetailHeight;
+            _isDetailCollapsed = false;
+            DetailChevronPath.Data = Geometry.Parse("M7.41,8.59 L12,13.17 L16.59,8.59 L18,10 L12,16 L6,10 Z");
+        }
+    }
+
+    private void Window_DragOver(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetDataPresent(DataFormats.UnicodeText) || e.Data.GetDataPresent(DataFormats.Text))
+            e.Effects = DragDropEffects.Copy;
+        else
+            e.Effects = DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void Window_Drop(object sender, DragEventArgs e)
+    {
+        try
+        {
+            var raw = (e.Data.GetData(DataFormats.UnicodeText) ?? e.Data.GetData(DataFormats.Text)) as string;
+            var url = raw?.Trim();
+            if (!string.IsNullOrWhiteSpace(url) &&
+                Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+                (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+            {
+                OpenAddDownloadDialog(url);
+            }
+            else
+            {
+                ShowToast("拖入的内容不是有效的 HTTP/HTTPS 下载链接");
+            }
+        }
+        catch { }
+    }
+
+    private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        bool inTextInput = Keyboard.FocusedElement is TextBox or PasswordBox;
+        if (Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            if (e.Key == Key.N)
+            {
+                AddTask_Click(this, new RoutedEventArgs());
+                e.Handled = true;
+            }
+            else if (e.Key == Key.F)
+            {
+                SearchBox.Focus();
+                SearchBox.SelectAll();
+                e.Handled = true;
+            }
+            else if (e.Key == Key.OemComma)
+            {
+                OpenSettings_Click(this, new RoutedEventArgs());
+                e.Handled = true;
+            }
+        }
+        else if (!inTextInput && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            if (e.Key == Key.Space && TaskGrid.SelectedItem is DownloadTaskItem selected)
+            {
+                if (selected.IsActive)
+                    _manager.PauseTask(selected);
+                else if (selected.CanTogglePauseResume)
+                    _manager.StartOrQueueTask(selected);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Delete && TaskGrid.SelectedItems.Count > 0)
+            {
+                DeleteSelected_Click(this, new RoutedEventArgs());
+                e.Handled = true;
+            }
+        }
     }
 
     private void HandleClipboardUpdate()
@@ -199,18 +337,7 @@ public partial class MainWindow : Window
         {
             RestoreFromTray();
             AppendLog($"剪贴板检测到可下载链接：{text}");
-            var dlg = new AddDownloadWindow(_manager.Settings, text) { Owner = this };
-            if (dlg.ShowDialog() == true)
-            {
-                TryAddTaskWithDuplicateCheck(
-                    url: dlg.DownloadUrl,
-                    saveDirectory: dlg.SaveDirectory,
-                    fileName: dlg.CustomFileName,
-                    threadCount: dlg.ThreadCount,
-                    extraHeaders: null,
-                    autoStart: dlg.StartImmediately,
-                    isCustomDir: !string.Equals(dlg.SaveDirectory.TrimEnd('\\', '/'), _manager.Settings.DefaultSaveDirectory.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase));
-            }
+            OpenAddDownloadDialog(text);
         }
         finally
         {
@@ -261,7 +388,6 @@ public partial class MainWindow : Window
 
         if (!_isExitingInProgress)
         {
-            // 用户关闭了“最小化到托盘”且直接点击窗口关闭按钮：异步等待断点完整落盘后再真正关闭
             e.Cancel = true;
             ExitApplication();
             return;
@@ -275,6 +401,7 @@ public partial class MainWindow : Window
         }
 
         _uiTimer.Stop();
+        _toastTimer.Stop();
         _manager.SaveTasks();
         _bridgeServer.Dispose();
         _trayIcon.Dispose();
@@ -297,8 +424,7 @@ public partial class MainWindow : Window
             {
                 TaskGrid.SelectedItem = existing;
                 AppendLog($"重复链接提醒：{existing.FileName} 已在下载队列中，已跳过重复添加。");
-                if (!fromBrowserAutoStart)
-                    MessageBox.Show($"该链接已在下载队列中：\n{existing.FileName}（{existing.StatusDisplay}）", "重复链接提醒", MessageBoxButton.OK, MessageBoxImage.Information);
+                ShowToast($"「{existing.FileName}」已在下载队列中");
                 return existing;
             }
 
@@ -344,6 +470,7 @@ public partial class MainWindow : Window
             autoStart: autoStart,
             organizeByCategory: !isCustomDir && _manager.Settings.OrganizeByCategory);
         TaskGrid.SelectedItem = item;
+        RefreshCountsAndEmptyState();
         return item;
     }
 
@@ -363,6 +490,7 @@ public partial class MainWindow : Window
                     autoStart: true,
                     isCustomDir: false,
                     fromBrowserAutoStart: true);
+                ShowToast($"已接管浏览器下载：{req.FileName ?? DownloadEngine.ExtractFileName(req.Url)}");
             }
             else
             {
@@ -397,32 +525,59 @@ public partial class MainWindow : Window
             try
             {
                 _bridgeServer.Start(_manager.Settings.BridgePort);
-                BridgeBadgeText.Text = $"浏览器接管: 127.0.0.1:{_bridgeServer.Port}";
-                BridgeBadgeText.Foreground = new SolidColorBrush(Color.FromRgb(46, 125, 50));
-                BridgeBadgeBorder.Background = new SolidColorBrush(Color.FromRgb(232, 245, 233));
+                BridgeBadgeText.Text = $"接管:{_bridgeServer.Port}";
+                BridgePillButton.SetResourceReference(BackgroundProperty, "SuccessSoftBrush");
+                BridgePillButton.SetResourceReference(ForegroundProperty, "SuccessBrush");
+                BridgeDot.SetResourceReference(Shape.FillProperty, "SuccessBrush");
                 AppendLog($"浏览器接管服务已启动：http://127.0.0.1:{_bridgeServer.Port}");
             }
             catch (Exception ex)
             {
-                BridgeBadgeText.Text = "浏览器接管: 启动失败";
-                BridgeBadgeText.Foreground = new SolidColorBrush(Color.FromRgb(198, 40, 40));
-                BridgeBadgeBorder.Background = new SolidColorBrush(Color.FromRgb(255, 235, 238));
+                BridgeBadgeText.Text = "接管失败";
+                BridgePillButton.SetResourceReference(BackgroundProperty, "DangerSoftBrush");
+                BridgePillButton.SetResourceReference(ForegroundProperty, "DangerBrush");
+                BridgeDot.SetResourceReference(Shape.FillProperty, "DangerBrush");
                 AppendLog($"浏览器接管服务启动失败（端口 {_manager.Settings.BridgePort}）：{ex.Message}");
             }
         }
         else
         {
             _bridgeServer.Stop();
-            BridgeBadgeText.Text = "浏览器接管: 已关闭";
-            BridgeBadgeText.Foreground = new SolidColorBrush(Color.FromRgb(96, 112, 128));
-            BridgeBadgeBorder.Background = new SolidColorBrush(Color.FromRgb(236, 239, 241));
+            BridgeBadgeText.Text = "接管已关闭";
+            BridgePillButton.SetResourceReference(BackgroundProperty, "NeutralSoftBrush");
+            BridgePillButton.SetResourceReference(ForegroundProperty, "TextSecondaryBrush");
+            BridgeDot.SetResourceReference(Shape.FillProperty, "TextSecondaryBrush");
         }
     }
 
     private void RefreshSettingsBadges()
     {
         var proxy = _manager.Settings.GetProxyAddress();
-        ProxyBadgeText.Text = proxy is not null ? $"代理: {proxy}" : "代理: 未启用";
+        if (proxy is not null)
+        {
+            ProxyBadgeText.Text = $"代理: {proxy}";
+            ProxyPillButton.SetResourceReference(BackgroundProperty, "PrimarySoftBrush");
+            ProxyPillButton.SetResourceReference(ForegroundProperty, "PrimaryBrush");
+        }
+        else
+        {
+            ProxyBadgeText.Text = "代理: 关闭";
+            ProxyPillButton.SetResourceReference(BackgroundProperty, "NeutralSoftBrush");
+            ProxyPillButton.SetResourceReference(ForegroundProperty, "TextSecondaryBrush");
+        }
+
+        if (_manager.Settings.MaxGlobalSpeedKBps > 0)
+        {
+            SpeedLimitPillText.Text = $"限速: {_manager.Settings.MaxGlobalSpeedKBps} KB/s";
+            SpeedLimitPillButton.SetResourceReference(BackgroundProperty, "WarningSoftBrush");
+            SpeedLimitPillButton.SetResourceReference(ForegroundProperty, "WarningBrush");
+        }
+        else
+        {
+            SpeedLimitPillText.Text = "不限速";
+            SpeedLimitPillButton.SetResourceReference(BackgroundProperty, "NeutralSoftBrush");
+            SpeedLimitPillButton.SetResourceReference(ForegroundProperty, "TextSecondaryBrush");
+        }
     }
 
     private bool FilterTask(object obj)
@@ -456,16 +611,35 @@ public partial class MainWindow : Window
         return true;
     }
 
+    private void RefreshCountsAndEmptyState()
+    {
+        var all = _manager.Tasks;
+        CountAllText.Text = all.Count.ToString();
+        CountDownloadingText.Text = all.Count(t => t.Status is DownloadStatus.Downloading or DownloadStatus.Connecting or DownloadStatus.Reconnecting or DownloadStatus.Queued or DownloadStatus.Paused).ToString();
+        CountCompletedText.Text = all.Count(t => t.Status == DownloadStatus.Completed).ToString();
+        CountCompressedText.Text = all.Count(t => t.Category == FileCategory.Compressed).ToString();
+        CountProgramsText.Text = all.Count(t => t.Category == FileCategory.Programs).ToString();
+        CountVideoText.Text = all.Count(t => t.Category == FileCategory.Video).ToString();
+        CountDocumentsText.Text = all.Count(t => t.Category == FileCategory.Documents).ToString();
+        CountOtherText.Text = all.Count(t => t.Category == FileCategory.Other).ToString();
+
+        bool isEmpty = _taskView.IsEmpty;
+        EmptyStatePanel.Visibility = isEmpty ? Visibility.Visible : Visibility.Collapsed;
+        EmptyStateTitle.Text = string.IsNullOrWhiteSpace(_searchKeyword)
+            ? "暂无下载任务"
+            : $"未找到匹配「{_searchKeyword}」的任务";
+    }
+
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         _searchKeyword = SearchBox.Text.Trim();
+        SearchPlaceholder.Visibility = string.IsNullOrEmpty(SearchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+        ClearSearchBtn.Visibility = string.IsNullOrEmpty(SearchBox.Text) ? Visibility.Collapsed : Visibility.Visible;
         _taskView?.Refresh();
+        RefreshCountsAndEmptyState();
     }
 
-    private void ClearSearch_Click(object sender, RoutedEventArgs e)
-    {
-        SearchBox.Clear();
-    }
+    private void ClearSearch_Click(object sender, RoutedEventArgs e) => SearchBox.Clear();
 
     private void CategoryList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -474,6 +648,7 @@ public partial class MainWindow : Window
         {
             _currentFilterTag = tag;
             _taskView.Refresh();
+            RefreshCountsAndEmptyState();
         }
     }
 
@@ -503,13 +678,17 @@ public partial class MainWindow : Window
             }
         }
 
+        var speedStr = $"{DownloadTaskItem.FormatBytes(totalSpeed)}/s";
         var limitText = _manager.Settings.MaxGlobalSpeedKBps > 0
             ? $"（限速 {_manager.Settings.MaxGlobalSpeedKBps} KB/s）"
             : string.Empty;
-        TotalSpeedText.Text = $"总速度: {DownloadTaskItem.FormatBytes(totalSpeed)}/s{limitText}";
+        TotalSpeedText.Text = $"总速度: {speedStr}{limitText}";
+        SidebarSpeedText.Text = speedStr;
+        SidebarActiveText.Text = active > 0 ? $"正在下载 {active} 个任务" : "当前空闲 · 拖拽链接可新建";
         StatusSummaryText.Text = $"共 {_manager.Tasks.Count} 个任务 | 正在下载: {active} | 已完成: {_manager.Tasks.Count(t => t.Status == DownloadStatus.Completed)}";
 
-        // 更新 Windows 任务栏总进度条
+        RefreshCountsAndEmptyState();
+
         if (active > 0)
         {
             if (activeTotalBytes > 0)
@@ -534,11 +713,10 @@ public partial class MainWindow : Window
         }
 
         var trayText = active > 0
-            ? $"FastDM - 下载中 ({active} 个任务, {DownloadTaskItem.FormatBytes(totalSpeed)}/s)"
+            ? $"FastDM - 下载中 ({active} 个任务, {speedStr})"
             : "FastDM - 空闲就绪";
         _trayIcon.UpdateTooltip(trayText);
 
-        // 每 1 秒采样一次实时总速度（250ms * 4 = 1s）
         if (++_speedTickCounter >= 4)
         {
             _speedTickCounter = 0;
@@ -548,7 +726,8 @@ public partial class MainWindow : Window
             DrawSpeedChart(totalSpeed);
         }
 
-        UpdateSelectedTaskDetails();
+        if (!_isDetailCollapsed)
+            UpdateSelectedTaskDetails();
     }
 
     private void SpeedChartCanvas_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -568,12 +747,17 @@ public partial class MainWindow : Window
 
         var samples = _speedHistory.ToArray();
         double peak = samples.Length > 0 ? samples.Max() : 0;
-        double maxScale = Math.Max(peak * 1.15, 1024); // 至少 1 KB/s 刻度
+        double maxScale = Math.Max(peak * 1.15, 1024);
 
         SpeedChartInfoText.Text = $"最近 60 秒总下载速度趋势（峰值: {DownloadTaskItem.FormatBytes(peak)}/s）";
         SpeedChartCurrentText.Text = $"当前: {DownloadTaskItem.FormatBytes(currentSpeed)}/s";
 
-        // 水平参考网格线
+        var gridBrush = TryFindResource("ChartGridBrush") as Brush ?? Brushes.LightGray;
+        var labelBrush = TryFindResource("TextSecondaryBrush") as Brush ?? Brushes.Gray;
+        var accentColor = ThemeManager.IsDarkMode
+            ? Color.FromRgb(59, 130, 246)
+            : Color.FromRgb(25, 118, 210);
+
         for (int i = 1; i <= 3; i++)
         {
             double y = height * i / 4.0;
@@ -583,21 +767,20 @@ public partial class MainWindow : Window
                 X2 = width,
                 Y1 = y,
                 Y2 = y,
-                Stroke = new SolidColorBrush(Color.FromRgb(230, 236, 242)),
+                Stroke = gridBrush,
                 StrokeThickness = 1,
                 StrokeDashArray = new DoubleCollection { 4, 4 }
             };
             canvas.Children.Add(gridLine);
         }
 
-        // Y 轴刻度标签
         var maxLabel = new TextBlock
         {
             Text = $"{DownloadTaskItem.FormatBytes(maxScale)}/s",
             FontSize = 10,
-            Foreground = new SolidColorBrush(Color.FromRgb(120, 136, 152))
+            Foreground = labelBrush
         };
-        Canvas.SetLeft(maxLabel, 4);
+        Canvas.SetLeft(maxLabel, 6);
         Canvas.SetTop(maxLabel, 2);
         canvas.Children.Add(maxLabel);
 
@@ -614,7 +797,7 @@ public partial class MainWindow : Window
         {
             double x = startX + i * stepX;
             double ratio = Math.Clamp(samples[i] / maxScale, 0.0, 1.0);
-            double y = height - ratio * (height - 14) - 2;
+            double y = height - ratio * (height - 16) - 2;
             var pt = new Point(x, y);
             linePoints.Add(pt);
             areaPoints.Add(pt);
@@ -625,8 +808,8 @@ public partial class MainWindow : Window
         {
             Points = areaPoints,
             Fill = new LinearGradientBrush(
-                Color.FromArgb(95, 25, 118, 210),
-                Color.FromArgb(10, 25, 118, 210),
+                Color.FromArgb(100, accentColor.R, accentColor.G, accentColor.B),
+                Color.FromArgb(8, accentColor.R, accentColor.G, accentColor.B),
                 90)
         };
         canvas.Children.Add(area);
@@ -634,7 +817,7 @@ public partial class MainWindow : Window
         var polyline = new Polyline
         {
             Points = linePoints,
-            Stroke = new SolidColorBrush(Color.FromRgb(25, 118, 210)),
+            Stroke = new SolidColorBrush(accentColor),
             StrokeThickness = 2
         };
         canvas.Children.Add(polyline);
@@ -651,7 +834,7 @@ public partial class MainWindow : Window
         }
 
         SelectedTaskInfoText.Text =
-            $"{task.FileName}  |  {DownloadTaskItem.FormatBytes(task.DownloadedBytes)} / {task.TotalSizeDisplay}  |  {task.StatusDisplay}  |  保存路径: {task.FullPath}";
+            $"{task.FileName}  |  {DownloadTaskItem.FormatBytes(task.DownloadedBytes)} / {task.TotalSizeDisplay}  |  {task.StatusDisplay}  |  {task.FullPath}";
 
         var snapshot = task.SnapshotChunks();
         ChunkGrid.ItemsSource = snapshot;
@@ -669,10 +852,14 @@ public partial class MainWindow : Window
         Color[] palette =
         [
             Color.FromRgb(38, 166, 154),
-            Color.FromRgb(33, 150, 243),
-            Color.FromRgb(63, 81, 181),
-            Color.FromRgb(76, 175, 80)
+            Color.FromRgb(59, 130, 246),
+            Color.FromRgb(99, 102, 241),
+            Color.FromRgb(34, 197, 94)
         ];
+
+        var dividerBrush = ThemeManager.IsDarkMode
+            ? new SolidColorBrush(Color.FromRgb(26, 32, 46))
+            : Brushes.White;
 
         for (int i = 0; i < chunks.Count; i++)
         {
@@ -702,7 +889,7 @@ public partial class MainWindow : Window
                     X2 = x0,
                     Y1 = 0,
                     Y2 = height,
-                    Stroke = Brushes.White,
+                    Stroke = dividerBrush,
                     StrokeThickness = 1
                 };
                 ChunkCanvas.Children.Add(line);
@@ -716,6 +903,22 @@ public partial class MainWindow : Window
 
     private List<DownloadTaskItem> GetSelectedTasks() =>
         TaskGrid.SelectedItems.OfType<DownloadTaskItem>().ToList();
+
+    private void OpenAddDownloadDialog(string? initialUrl)
+    {
+        var dlg = new AddDownloadWindow(_manager.Settings, initialUrl) { Owner = this };
+        if (dlg.ShowDialog() == true)
+        {
+            TryAddTaskWithDuplicateCheck(
+                url: dlg.DownloadUrl,
+                saveDirectory: dlg.SaveDirectory,
+                fileName: dlg.CustomFileName,
+                threadCount: dlg.ThreadCount,
+                extraHeaders: null,
+                autoStart: dlg.StartImmediately,
+                isCustomDir: !string.Equals(dlg.SaveDirectory.TrimEnd('\\', '/'), _manager.Settings.DefaultSaveDirectory.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase));
+        }
+    }
 
     private void AddTask_Click(object sender, RoutedEventArgs e)
     {
@@ -732,22 +935,35 @@ public partial class MainWindow : Window
                 }
             }
         }
-        catch
-        {
-            // 忽略剪贴板占用
-        }
+        catch { }
 
-        var dlg = new AddDownloadWindow(_manager.Settings, clipUrl) { Owner = this };
-        if (dlg.ShowDialog() == true)
+        OpenAddDownloadDialog(clipUrl);
+    }
+
+    private void RowTogglePauseResume_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: DownloadTaskItem item })
         {
-            TryAddTaskWithDuplicateCheck(
-                url: dlg.DownloadUrl,
-                saveDirectory: dlg.SaveDirectory,
-                fileName: dlg.CustomFileName,
-                threadCount: dlg.ThreadCount,
-                extraHeaders: null,
-                autoStart: dlg.StartImmediately,
-                isCustomDir: !string.Equals(dlg.SaveDirectory.TrimEnd('\\', '/'), _manager.Settings.DefaultSaveDirectory.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase));
+            if (item.IsActive)
+                _manager.PauseTask(item);
+            else if (item.CanTogglePauseResume)
+                _manager.StartOrQueueTask(item);
+        }
+    }
+
+    private void RowOpenFolder_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: DownloadTaskItem item })
+            OpenItemFolder(item);
+    }
+
+    private async void RowDelete_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: DownloadTaskItem item })
+        {
+            await _manager.DeleteTaskAsync(item, deleteFiles: false);
+            RefreshCountsAndEmptyState();
+            ShowToast($"已移除任务：{item.FileName}");
         }
     }
 
@@ -763,7 +979,11 @@ public partial class MainWindow : Window
             _manager.PauseTask(item);
     }
 
-    private void PauseAll_Click(object sender, RoutedEventArgs e) => _manager.PauseAll();
+    private void PauseAll_Click(object sender, RoutedEventArgs e)
+    {
+        _manager.PauseAll();
+        ShowToast("已暂停全部活动任务");
+    }
 
     private async void RestartSelected_Click(object sender, RoutedEventArgs e)
     {
@@ -776,7 +996,7 @@ public partial class MainWindow : Window
         if (TaskGrid.SelectedItem is not DownloadTaskItem item) return;
         if (item.Status == DownloadStatus.Completed)
         {
-            MessageBox.Show("该任务已下载完成，无需刷新下载地址。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            ShowToast("该任务已下载完成，无需刷新地址");
             return;
         }
 
@@ -804,6 +1024,7 @@ public partial class MainWindow : Window
                 dlg.NewCookie,
                 dlg.NewReferer,
                 dlg.ResumeImmediately);
+            ShowToast("已更新下载地址并恢复续传");
         }
     }
 
@@ -813,6 +1034,8 @@ public partial class MainWindow : Window
         if (selected.Count == 0) return;
         foreach (var item in selected)
             await _manager.DeleteTaskAsync(item, deleteFiles: false);
+        RefreshCountsAndEmptyState();
+        ShowToast($"已移除 {selected.Count} 个任务");
     }
 
     private async void DeleteWithFiles_Click(object sender, RoutedEventArgs e)
@@ -828,6 +1051,8 @@ public partial class MainWindow : Window
 
         foreach (var item in selected)
             await _manager.DeleteTaskAsync(item, deleteFiles: true);
+        RefreshCountsAndEmptyState();
+        ShowToast($"已删除 {selected.Count} 个任务及本地文件");
     }
 
     private void OpenFile_Click(object sender, RoutedEventArgs e)
@@ -835,29 +1060,33 @@ public partial class MainWindow : Window
         if (TaskGrid.SelectedItem is not DownloadTaskItem item) return;
         if (!File.Exists(item.FullPath))
         {
-            MessageBox.Show($"文件尚未完成或不存在：\n{item.FullPath}", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            ShowToast("文件尚未完成或已被移动");
             return;
         }
         Process.Start(new ProcessStartInfo(item.FullPath) { UseShellExecute = true });
     }
 
+    private void OpenItemFolder(DownloadTaskItem item)
+    {
+        if (File.Exists(item.FullPath))
+            Process.Start("explorer.exe", $"/select,\"{item.FullPath}\"");
+        else if (Directory.Exists(item.SaveDirectory))
+            Process.Start(new ProcessStartInfo(item.SaveDirectory) { UseShellExecute = true });
+    }
+
     private void OpenFolder_Click(object sender, RoutedEventArgs e)
     {
-        if (TaskGrid.SelectedItem is not DownloadTaskItem item) return;
-        if (File.Exists(item.FullPath))
-        {
-            Process.Start("explorer.exe", $"/select,\"{item.FullPath}\"");
-        }
-        else if (Directory.Exists(item.SaveDirectory))
-        {
-            Process.Start(new ProcessStartInfo(item.SaveDirectory) { UseShellExecute = true });
-        }
+        if (TaskGrid.SelectedItem is DownloadTaskItem item)
+            OpenItemFolder(item);
     }
 
     private void CopyUrl_Click(object sender, RoutedEventArgs e)
     {
         if (TaskGrid.SelectedItem is DownloadTaskItem item)
+        {
             Clipboard.SetText(item.Url);
+            ShowToast("已复制下载链接到剪贴板");
+        }
     }
 
     private void VerifyHash_Click(object sender, RoutedEventArgs e)
@@ -865,7 +1094,7 @@ public partial class MainWindow : Window
         if (TaskGrid.SelectedItem is not DownloadTaskItem item) return;
         if (!File.Exists(item.FullPath))
         {
-            MessageBox.Show($"文件尚未完成或不存在：\n{item.FullPath}", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            ShowToast("文件尚未完成或不存在，无法校验哈希");
             return;
         }
         var dlg = new HashVerifyWindow(item.FullPath) { Owner = this };
@@ -886,13 +1115,14 @@ public partial class MainWindow : Window
             _manager.UpdateSettings(dlg.UpdatedSettings);
             RefreshSettingsBadges();
             ApplyBridgeSetting();
+            ShowToast("设置已保存生效");
         }
     }
 
     private async void CheckUpdate_Click(object sender, RoutedEventArgs e)
     {
         CheckUpdateButton.IsEnabled = false;
-        CheckUpdateButton.Content = "🔄 检查中...";
+        CheckUpdateText.Text = "检查中...";
         AppendLog("正在检查 GitHub 最新发行版...");
 
         try
@@ -943,11 +1173,7 @@ public partial class MainWindow : Window
             else
             {
                 AppendLog($"当前已是最新版本 v{result.CurrentVersion}。");
-                MessageBox.Show(
-                    $"当前已是最新版本（v{result.CurrentVersion}）。",
-                    "检查更新",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Information);
+                ShowToast($"当前已是最新版本 (v{result.CurrentVersion})");
             }
         }
         catch (Exception ex)
@@ -961,7 +1187,7 @@ public partial class MainWindow : Window
         }
         finally
         {
-            CheckUpdateButton.Content = "🔄 检查更新";
+            CheckUpdateText.Text = "检查更新";
             CheckUpdateButton.IsEnabled = true;
         }
     }
@@ -987,5 +1213,6 @@ public partial class MainWindow : Window
     {
         _logLines.Clear();
         LogTextBox.Clear();
+        ShowToast("日志已清空");
     }
 }
