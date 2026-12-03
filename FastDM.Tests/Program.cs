@@ -39,6 +39,7 @@ internal static class Program
             ("RefreshExpiredUrlAndResume", TestRefreshExpiredUrlAndResume),
             ("AsyncRestartAndDeleteNoRace", TestAsyncRestartAndDeleteNoRace),
             ("ProxyConfigFormatting", TestProxyConfigFormatting),
+            ("DesktopSiteBlacklistAndBypassConfig", TestDesktopSiteBlacklistAndBypassConfig),
         };
 
         int passed = 0;
@@ -754,6 +755,71 @@ internal static class Program
         s.ProxyPort = 7890;
         Assert(s.GetProxyAddress() == "http://127.0.0.1:7890", $"Unexpected http proxy: {s.GetProxyAddress()}");
         return Task.CompletedTask;
+    }
+
+    private static async Task TestDesktopSiteBlacklistAndBypassConfig()
+    {
+        var settings = new AppSettings
+        {
+            BlockedSites = "example.com, localhost\n.blocked.org",
+            BypassModifierKey = "ctrl+shift"
+        };
+
+        Assert(settings.IsSiteBlocked("https://example.com/a.zip"), "Exact domain should be blocked");
+        Assert(settings.IsSiteBlocked("https://dl.example.com/a.zip"), "Subdomain should be blocked");
+        Assert(settings.IsSiteBlocked("http://sub.blocked.org/file.exe"), "Leading-dot domain rule should block subdomain");
+        Assert(!settings.IsSiteBlocked("https://notexample.com/a.zip"), "Unrelated suffix must not be blocked");
+        Assert(settings.GetNormalizedBypassKey() == "Ctrl+Shift", $"Unexpected bypass key: {settings.GetNormalizedBypassKey()}");
+
+        int port = GetFreePort();
+        int acceptedCount = 0;
+        using var bridge = new BridgeServer(
+            onDownload: _ =>
+            {
+                Interlocked.Increment(ref acceptedCount);
+                return new { ok = true };
+            },
+            onPing: () => new
+            {
+                ok = true,
+                app = "FastDM",
+                config = new { blockedSites = settings.GetBlockedSiteList(), bypassKey = settings.GetNormalizedBypassKey() }
+            },
+            configProvider: () => new { blockedSites = settings.GetBlockedSiteList(), bypassKey = settings.GetNormalizedBypassKey() },
+            isSiteBlocked: url => settings.IsSiteBlocked(url));
+        bridge.Start(port);
+
+        using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+
+        // 1. 验证 /api/config 下发桌面端屏蔽网站与绕过按键
+        var cfgJson = await client.GetStringAsync($"http://127.0.0.1:{port}/api/config");
+        using (var cfgDoc = JsonDocument.Parse(cfgJson))
+        {
+            var cfg = cfgDoc.RootElement.GetProperty("config");
+            var bypassKey = cfg.GetProperty("bypassKey").GetString();
+            var sites = cfg.GetProperty("blockedSites").EnumerateArray().Select(e => e.GetString()).ToList();
+            Assert(bypassKey == "Ctrl+Shift", $"Expected Ctrl+Shift in config, got {bypassKey}");
+            Assert(sites.Contains("example.com") && sites.Contains("localhost") && sites.Contains("blocked.org"),
+                $"Unexpected blockedSites: {cfgJson}");
+        }
+
+        // 2. 验证被屏蔽站点提交到 /api/download 时返回 ok:false, blocked:true 且不触发任务
+        var blockedBody = JsonSerializer.Serialize(new { url = "https://dl.example.com/secret.zip" });
+        using var blockedResp = await client.PostAsync(
+            $"http://127.0.0.1:{port}/api/download",
+            new StringContent(blockedBody, Encoding.UTF8, "application/json"));
+        var blockedText = await blockedResp.Content.ReadAsStringAsync();
+        Assert(blockedText.Contains("\"ok\":false") && blockedText.Contains("\"blocked\":true"), $"Expected blocked response: {blockedText}");
+        Assert(acceptedCount == 0, "Blocked site must not invoke onDownload");
+
+        // 3. 验证未屏蔽站点正常接管
+        var okBody = JsonSerializer.Serialize(new { url = "https://github.com/ztztndnb/FastDM/releases/a.exe" });
+        using var okResp = await client.PostAsync(
+            $"http://127.0.0.1:{port}/api/download",
+            new StringContent(okBody, Encoding.UTF8, "application/json"));
+        var okText = await okResp.Content.ReadAsStringAsync();
+        Assert(okText.Contains("\"ok\":true"), $"Expected ok response: {okText}");
+        Assert(acceptedCount == 1, "Allowed site should invoke onDownload");
     }
 
     private static string CreateTempDir()

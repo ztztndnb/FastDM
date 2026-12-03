@@ -16,6 +16,8 @@ public sealed class BridgeServer : IDisposable
     private readonly Func<BrowserDownloadRequest, object> _onDownload;
     private readonly Func<object> _onPing;
     private readonly Func<string?>? _tokenProvider;
+    private readonly Func<object>? _configProvider;
+    private readonly Func<string, bool>? _isSiteBlocked;
     private HttpListener? _listener;
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
@@ -26,11 +28,15 @@ public sealed class BridgeServer : IDisposable
     public BridgeServer(
         Func<BrowserDownloadRequest, object> onDownload,
         Func<object> onPing,
-        Func<string?>? tokenProvider = null)
+        Func<string?>? tokenProvider = null,
+        Func<object>? configProvider = null,
+        Func<string, bool>? isSiteBlocked = null)
     {
         _onDownload = onDownload;
         _onPing = onPing;
         _tokenProvider = tokenProvider;
+        _configProvider = configProvider;
+        _isSiteBlocked = isSiteBlocked;
     }
 
     public void Start(int port)
@@ -152,6 +158,13 @@ public sealed class BridgeServer : IDisposable
                 return;
             }
 
+            if (req.HttpMethod == "GET" && path == "/api/config")
+            {
+                var cfg = _configProvider?.Invoke() ?? new { blockedSites = Array.Empty<string>(), bypassKey = "Alt" };
+                await WriteJsonAsync(resp, 200, new { ok = true, config = cfg });
+                return;
+            }
+
             if (req.HttpMethod == "POST" && path == "/api/download")
             {
                 using var reader = new StreamReader(req.InputStream, Encoding.UTF8);
@@ -165,6 +178,12 @@ public sealed class BridgeServer : IDisposable
                     (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
                 {
                     await WriteJsonAsync(resp, 400, new { ok = false, error = "仅支持 http/https 下载链接" });
+                    return;
+                }
+
+                if (_isSiteBlocked?.Invoke(url) == true)
+                {
+                    await WriteJsonAsync(resp, 200, new { ok = false, blocked = true, error = "该网站已在 FastDM 屏蔽列表中" });
                     return;
                 }
 

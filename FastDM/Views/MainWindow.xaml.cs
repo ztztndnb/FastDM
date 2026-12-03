@@ -98,9 +98,20 @@ public partial class MainWindow : Window
                 app = "FastDM",
                 busy = _manager.ActiveDownloadCount > 0,
                 active = _manager.ActiveDownloadCount,
-                queued = _manager.Tasks.Count(t => t.Status == DownloadStatus.Queued)
+                queued = _manager.Tasks.Count(t => t.Status == DownloadStatus.Queued),
+                config = new
+                {
+                    blockedSites = _manager.Settings.GetBlockedSiteList(),
+                    bypassKey = _manager.Settings.GetNormalizedBypassKey()
+                }
             },
-            tokenProvider: () => _manager.Settings.BridgeToken);
+            tokenProvider: () => _manager.Settings.BridgeToken,
+            configProvider: () => new
+            {
+                blockedSites = _manager.Settings.GetBlockedSiteList(),
+                bypassKey = _manager.Settings.GetNormalizedBypassKey()
+            },
+            isSiteBlocked: url => _manager.Settings.IsSiteBlocked(url));
 
         _trayIcon = new TrayIconService();
         _trayIcon.ShowWindowRequested += () => Dispatcher.BeginInvoke(RestoreFromTray);
@@ -329,6 +340,8 @@ public partial class MainWindow : Window
 
         var ext = System.IO.Path.GetExtension(Uri.UnescapeDataString(uri.AbsolutePath));
         if (string.IsNullOrEmpty(ext) || !ClipboardDownloadExtensions.Contains(ext))
+            return;
+        if (_manager.Settings.IsSiteBlocked(text))
             return;
 
         _lastClipboardUrl = text;
@@ -683,8 +696,6 @@ public partial class MainWindow : Window
             ? $"（限速 {_manager.Settings.MaxGlobalSpeedKBps} KB/s）"
             : string.Empty;
         TotalSpeedText.Text = $"总速度: {speedStr}{limitText}";
-        SidebarSpeedText.Text = speedStr;
-        SidebarActiveText.Text = active > 0 ? $"正在下载 {active} 个任务" : "当前空闲 · 拖拽链接可新建";
         StatusSummaryText.Text = $"共 {_manager.Tasks.Count} 个任务 | 正在下载: {active} | 已完成: {_manager.Tasks.Count(t => t.Status == DownloadStatus.Completed)}";
 
         RefreshCountsAndEmptyState();

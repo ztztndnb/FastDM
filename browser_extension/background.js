@@ -3,18 +3,22 @@ const DEFAULT_SETTINGS = {
   bridgePort: 16888,
   bridgeToken: "",
   minSizeMb: 0,
-  altBypassEnabled: true,
   extWhitelist: "",
   extBlacklist: "html,htm,torrent",
   siteWhitelist: "",
-  siteBlacklist: ""
+  desktopBlockedSites: [],
+  desktopBypassKey: "Alt"
 };
 
 let bypassUntil = 0;
+let lastConfigSync = 0;
 
-chrome.runtime.onMessage.addListener((msg) => {
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === "BYPASS_ONCE") {
     bypassUntil = Date.now() + 3000;
+  } else if (msg && msg.type === "SYNC_DESKTOP_CONFIG") {
+    syncDesktopConfig(true).then((cfg) => sendResponse({ ok: Boolean(cfg), config: cfg }));
+    return true;
   }
 });
 
@@ -25,15 +29,52 @@ async function getSettings() {
     bridgePort: Number(stored.bridgePort) || DEFAULT_SETTINGS.bridgePort,
     bridgeToken: String(stored.bridgeToken || "").trim(),
     minSizeMb: Number(stored.minSizeMb) || 0,
-    altBypassEnabled: stored.altBypassEnabled !== false,
     extWhitelist: String(stored.extWhitelist || ""),
     extBlacklist: String(stored.extBlacklist || ""),
     siteWhitelist: String(stored.siteWhitelist || ""),
-    siteBlacklist: String(stored.siteBlacklist || "")
+    desktopBlockedSites: Array.isArray(stored.desktopBlockedSites) ? stored.desktopBlockedSites : [],
+    desktopBypassKey: String(stored.desktopBypassKey || "Alt")
   };
 }
 
+async function syncDesktopConfig(force = false) {
+  const now = Date.now();
+  if (!force && now - lastConfigSync < 10000) return null;
+  lastConfigSync = now;
+
+  const settings = await getSettings();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1500);
+  try {
+    const headers = {};
+    if (settings.bridgeToken) headers["X-FastDM-Token"] = settings.bridgeToken;
+    const resp = await fetch(`http://127.0.0.1:${settings.bridgePort}/api/config`, {
+      headers,
+      signal: controller.signal
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    if (data && data.ok && data.config) {
+      const blockedSites = Array.isArray(data.config.blockedSites) ? data.config.blockedSites : [];
+      const bypassKey = String(data.config.bypassKey || "Alt");
+      await chrome.storage.local.set({
+        desktopBlockedSites: blockedSites,
+        desktopBypassKey: bypassKey
+      });
+      return { blockedSites, bypassKey };
+    }
+    return null;
+  } catch (_err) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function parseList(raw) {
+  if (Array.isArray(raw)) {
+    return raw.map((s) => String(s || "").trim().toLowerCase().replace(/^\.+/, "")).filter(Boolean);
+  }
   return String(raw || "")
     .split(/[,;\n\r\s]+/)
     .map((s) => s.trim().toLowerCase().replace(/^\.+/, ""))
@@ -70,8 +111,9 @@ function shouldTakeOver(url, filename, settings) {
     return false;
   }
 
-  const siteBlack = parseList(settings.siteBlacklist);
-  if (hostMatchesList(hostname, siteBlack)) return false;
+  // 屏蔽网站列表统一由桌面端 FastDM 下发管理
+  const desktopBlocked = parseList(settings.desktopBlockedSites);
+  if (hostMatchesList(hostname, desktopBlocked)) return false;
 
   const siteWhite = parseList(settings.siteWhitelist);
   if (siteWhite.length > 0 && !hostMatchesList(hostname, siteWhite)) return false;
@@ -110,6 +152,11 @@ async function sendToFastDM(payload, bridgePort, bridgeToken) {
     });
     if (!resp.ok) return false;
     const data = await resp.json();
+    if (data && data.blocked) {
+      // 桌面端新增了屏蔽站点，顺便刷新一次本地缓存
+      syncDesktopConfig(true);
+      return false;
+    }
     return Boolean(data && data.ok);
   } catch (_err) {
     return false;
@@ -122,18 +169,18 @@ function isHttpUrl(url) {
   return typeof url === "string" && /^https?:\/\//i.test(url);
 }
 
-// 使用 onDeterminingFilename：此时浏览器已根据 Content-Disposition 与重定向解析出准确文件名
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
   (async () => {
     try {
+      await syncDesktopConfig(false);
       const settings = await getSettings();
       if (!settings.enabled) {
         suggest();
         return;
       }
 
-      // Alt + 点击临时绕过接管
-      if (settings.altBypassEnabled && Date.now() <= bypassUntil) {
+      // 桌面端配置的绕过快捷键触发
+      if (String(settings.desktopBypassKey).toLowerCase() !== "none" && Date.now() <= bypassUntil) {
         bypassUntil = 0;
         suggest();
         return;
@@ -189,7 +236,12 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
   return true;
 });
 
+chrome.runtime.onStartup.addListener(() => {
+  syncDesktopConfig(true);
+});
+
 chrome.runtime.onInstalled.addListener(() => {
+  syncDesktopConfig(true);
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: "download-with-fastdm",

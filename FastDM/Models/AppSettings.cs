@@ -24,11 +24,58 @@ public sealed class AppSettings
     public bool EnableBrowserBridge { get; set; } = true;
     public int BridgePort { get; set; } = 16888;
     public string BridgeToken { get; set; } = string.Empty; // 留空则兼容无 Token 扩展；填写则强制校验 X-FastDM-Token
+    public string BlockedSites { get; set; } = string.Empty; // 不接管下载的网站域名列表（逗号或换行分隔，支持子域名）
+    public string BypassModifierKey { get; set; } = "Alt"; // 浏览器点击时按住该组合键临时绕过接管：Alt / Ctrl / Shift / Ctrl+Alt / Shift+Alt / Ctrl+Shift / None
     public bool AutoStartBrowserDownloads { get; set; } = true;
     public bool MinimizeToTrayOnClose { get; set; } = true;
     public bool MonitorClipboard { get; set; } = true;
     public bool OrganizeByCategory { get; set; } = false;
     public bool DarkMode { get; set; } = false;
+
+    public string[] GetBlockedSiteList()
+    {
+        if (string.IsNullOrWhiteSpace(BlockedSites))
+            return [];
+        return BlockedSites
+            .Split([',', ';', '\r', '\n', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(s => s.Trim().ToLowerInvariant().TrimStart('.'))
+            .Where(s => !string.IsNullOrEmpty(s))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    public bool IsSiteBlocked(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return false;
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri))
+            return false;
+        var host = uri.Host.ToLowerInvariant();
+        if (string.IsNullOrEmpty(host))
+            return false;
+        foreach (var rule in GetBlockedSiteList())
+        {
+            if (host == rule || host.EndsWith("." + rule, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    public string GetNormalizedBypassKey()
+    {
+        var raw = (BypassModifierKey ?? string.Empty).Trim();
+        return raw.ToLowerInvariant() switch
+        {
+            "alt" => "Alt",
+            "ctrl" or "control" => "Ctrl",
+            "shift" => "Shift",
+            "ctrl+alt" or "alt+ctrl" => "Ctrl+Alt",
+            "shift+alt" or "alt+shift" => "Shift+Alt",
+            "ctrl+shift" or "shift+ctrl" => "Ctrl+Shift",
+            "none" or "disabled" or "禁用" or "" => "None",
+            _ => "Alt"
+        };
+    }
 
     public string? GetProxyAddress()
     {

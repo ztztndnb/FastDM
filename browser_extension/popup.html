@@ -9,6 +9,7 @@
     .status { padding: 7px 10px; border-radius: 6px; margin-bottom: 10px; font-size: 12px; background: #eceff1; color: #455a64; }
     .status.ok { background: #e8f5e9; color: #2e7d32; }
     .status.err { background: #ffebee; color: #c62828; }
+    .desktop-sync { padding: 7px 10px; border-radius: 6px; margin-bottom: 10px; font-size: 11.5px; background: #eef4fb; color: #1565c0; line-height: 1.45; }
     .row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
     .field { margin-bottom: 8px; }
     .field label { display: block; font-size: 11.5px; color: #455a64; margin-bottom: 3px; }
@@ -26,15 +27,11 @@
 <body>
   <h3>FastDM 浏览器接管</h3>
   <div id="statusBox" class="status">正在检测 FastDM 连接...</div>
+  <div id="desktopRulesBox" class="desktop-sync">正在同步桌面端屏蔽网站与绕过按键配置...</div>
 
   <div class="row">
     <label for="enabled">自动接管浏览器下载</label>
     <input id="enabled" type="checkbox" />
-  </div>
-
-  <div class="row">
-    <label for="altBypass">按住 Alt 点击时临时绕过接管</label>
-    <input id="altBypass" type="checkbox" />
   </div>
 
   <div class="row">
@@ -53,7 +50,7 @@
   </div>
 
   <details>
-    <summary>扩展名 & 站点黑白名单</summary>
+    <summary>扩展名过滤 & 站点白名单</summary>
     <div style="margin-top: 8px;">
       <div class="field">
         <label for="extWhitelist">扩展名白名单（留空接管全部，逗号分隔）</label>
@@ -67,19 +64,15 @@
         <label for="siteWhitelist">站点白名单（留空不限，支持子域名）</label>
         <input id="siteWhitelist" type="text" placeholder="例如: github.com,releases.ubuntu.com" />
       </div>
-      <div class="field">
-        <label for="siteBlacklist">站点黑名单（不接管，支持子域名）</label>
-        <input id="siteBlacklist" type="text" placeholder="例如: localhost,127.0.0.1" />
-      </div>
     </div>
   </details>
 
   <div class="actions">
     <button id="saveBtn">保存设置</button>
-    <button id="pingBtn">检测连接</button>
+    <button id="pingBtn">检测并同步</button>
   </div>
 
-  <div class="tip">提示：按住 <b>Alt</b> 点击下载链接可临时走浏览器默认下载；未启动 <b>FastDM.exe</b> 时自动回退。</div>
+  <div class="tip">提示：<b>屏蔽网站列表</b>与<b>临时绕过接管快捷键</b>已统一在桌面端 <b>FastDM → 设置 → 浏览器接管与常规</b> 中管理。</div>
   <script src="popup.js"></script>
 </body>
 </html>

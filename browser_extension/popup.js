@@ -3,25 +3,32 @@ const DEFAULT_SETTINGS = {
   bridgePort: 16888,
   bridgeToken: "",
   minSizeMb: 0,
-  altBypassEnabled: true,
   extWhitelist: "",
   extBlacklist: "html,htm,torrent",
   siteWhitelist: "",
-  siteBlacklist: ""
+  desktopBlockedSites: [],
+  desktopBypassKey: "Alt"
 };
 
 const enabledEl = document.getElementById("enabled");
-const altBypassEl = document.getElementById("altBypass");
 const portEl = document.getElementById("bridgePort");
 const tokenEl = document.getElementById("bridgeToken");
 const minSizeEl = document.getElementById("minSizeMb");
 const extWhiteEl = document.getElementById("extWhitelist");
 const extBlackEl = document.getElementById("extBlacklist");
 const siteWhiteEl = document.getElementById("siteWhitelist");
-const siteBlackEl = document.getElementById("siteBlacklist");
 const statusBox = document.getElementById("statusBox");
+const desktopRulesBox = document.getElementById("desktopRulesBox");
 const saveBtn = document.getElementById("saveBtn");
 const pingBtn = document.getElementById("pingBtn");
+
+function renderDesktopRules(bypassKey, blockedSites) {
+  const keyText = String(bypassKey || "Alt").toLowerCase() === "none"
+    ? "已禁用"
+    : `${bypassKey} + 点击`;
+  const count = Array.isArray(blockedSites) ? blockedSites.length : 0;
+  desktopRulesBox.textContent = `桌面端规则已同步：绕过快捷键【${keyText}】 · 屏蔽网站【${count} 个】`;
+}
 
 async function checkConnection(port, token) {
   statusBox.className = "status";
@@ -42,6 +49,15 @@ async function checkConnection(port, token) {
       const stateText = data.busy ? `正在下载 ${data.active || 1} 个任务` : "空闲就绪";
       statusBox.className = "status ok";
       statusBox.textContent = `已连接 FastDM（端口 ${port}，${stateText}）`;
+      if (data.config) {
+        const blockedSites = Array.isArray(data.config.blockedSites) ? data.config.blockedSites : [];
+        const bypassKey = String(data.config.bypassKey || "Alt");
+        await chrome.storage.local.set({
+          desktopBlockedSites: blockedSites,
+          desktopBypassKey: bypassKey
+        });
+        renderDesktopRules(bypassKey, blockedSites);
+      }
       return;
     }
     throw new Error("无效响应");
@@ -59,14 +75,13 @@ async function checkConnection(port, token) {
 async function init() {
   const stored = await chrome.storage.local.get(DEFAULT_SETTINGS);
   enabledEl.checked = Boolean(stored.enabled);
-  altBypassEl.checked = stored.altBypassEnabled !== false;
   portEl.value = String(stored.bridgePort || DEFAULT_SETTINGS.bridgePort);
   tokenEl.value = String(stored.bridgeToken || "");
   minSizeEl.value = String(stored.minSizeMb || 0);
   extWhiteEl.value = String(stored.extWhitelist || "");
   extBlackEl.value = String(stored.extBlacklist || "");
   siteWhiteEl.value = String(stored.siteWhitelist || "");
-  siteBlackEl.value = String(stored.siteBlacklist || "");
+  renderDesktopRules(stored.desktopBypassKey, stored.desktopBlockedSites);
   await checkConnection(Number(portEl.value) || DEFAULT_SETTINGS.bridgePort, tokenEl.value.trim());
 }
 
@@ -78,14 +93,12 @@ saveBtn.addEventListener("click", async () => {
   minSizeEl.value = String(minSizeMb);
   await chrome.storage.local.set({
     enabled: enabledEl.checked,
-    altBypassEnabled: altBypassEl.checked,
     bridgePort,
     bridgeToken,
     minSizeMb,
     extWhitelist: extWhiteEl.value.trim(),
     extBlacklist: extBlackEl.value.trim(),
-    siteWhitelist: siteWhiteEl.value.trim(),
-    siteBlacklist: siteBlackEl.value.trim()
+    siteWhitelist: siteWhiteEl.value.trim()
   });
   await checkConnection(bridgePort, bridgeToken);
 });

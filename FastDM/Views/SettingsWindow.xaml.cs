@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using FastDM.Core;
 using FastDM.Models;
 using Microsoft.Win32;
@@ -11,12 +12,14 @@ public partial class SettingsWindow : Window
 {
     public AppSettings UpdatedSettings { get; private set; }
     private readonly bool _preserveDarkMode;
+    private bool _isRecordingBypassKey;
 
     public SettingsWindow(AppSettings current)
     {
         InitializeComponent();
         ThemeManager.ApplyWindowTitleBarTheme(this);
         _preserveDarkMode = current.DarkMode;
+        PreviewKeyDown += SettingsWindow_PreviewKeyDown;
         UpdatedSettings = new AppSettings
         {
             DefaultSaveDirectory = current.DefaultSaveDirectory,
@@ -34,6 +37,8 @@ public partial class SettingsWindow : Window
             EnableBrowserBridge = current.EnableBrowserBridge,
             BridgePort = current.BridgePort,
             BridgeToken = current.BridgeToken,
+            BlockedSites = current.BlockedSites,
+            BypassModifierKey = current.BypassModifierKey,
             AutoStartBrowserDownloads = current.AutoStartBrowserDownloads,
             MinimizeToTrayOnClose = current.MinimizeToTrayOnClose,
             MonitorClipboard = current.MonitorClipboard,
@@ -57,6 +62,8 @@ public partial class SettingsWindow : Window
         BridgeEnableCheck.IsChecked = current.EnableBrowserBridge;
         BridgePortBox.Text = current.BridgePort.ToString();
         BridgeTokenBox.Text = current.BridgeToken;
+        SelectBypassKeyTag(current.GetNormalizedBypassKey());
+        BlockedSitesBox.Text = current.BlockedSites;
         AutoStartBrowserCheck.IsChecked = current.AutoStartBrowserDownloads;
         MinimizeToTrayCheck.IsChecked = current.MinimizeToTrayOnClose;
         MonitorClipboardCheck.IsChecked = current.MonitorClipboard;
@@ -80,6 +87,60 @@ public partial class SettingsWindow : Window
     private void GenerateToken_Click(object sender, RoutedEventArgs e)
     {
         BridgeTokenBox.Text = Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();
+    }
+
+    private void SelectBypassKeyTag(string tag)
+    {
+        for (int i = 0; i < BypassKeyBox.Items.Count; i++)
+        {
+            if (BypassKeyBox.Items[i] is ComboBoxItem item &&
+                string.Equals(item.Tag?.ToString(), tag, StringComparison.OrdinalIgnoreCase))
+            {
+                BypassKeyBox.SelectedIndex = i;
+                return;
+            }
+        }
+        BypassKeyBox.SelectedIndex = 0;
+    }
+
+    private void RecordBypassKey_Click(object sender, RoutedEventArgs e)
+    {
+        _isRecordingBypassKey = !_isRecordingBypassKey;
+        RecordBypassKeyBtn.Content = _isRecordingBypassKey ? "请按下修饰键..." : "按键录制";
+    }
+
+    private void SettingsWindow_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (!_isRecordingBypassKey)
+            return;
+
+        if (e.Key == Key.Escape)
+        {
+            _isRecordingBypassKey = false;
+            RecordBypassKeyBtn.Content = "按键录制";
+            e.Handled = true;
+            return;
+        }
+
+        var mods = Keyboard.Modifiers;
+        string? detected = mods switch
+        {
+            ModifierKeys.Control | ModifierKeys.Alt => "Ctrl+Alt",
+            ModifierKeys.Shift | ModifierKeys.Alt => "Shift+Alt",
+            ModifierKeys.Control | ModifierKeys.Shift => "Ctrl+Shift",
+            ModifierKeys.Alt => "Alt",
+            ModifierKeys.Control => "Ctrl",
+            ModifierKeys.Shift => "Shift",
+            _ => null
+        };
+
+        if (detected is not null)
+        {
+            SelectBypassKeyTag(detected);
+            _isRecordingBypassKey = false;
+            RecordBypassKeyBtn.Content = "按键录制";
+            e.Handled = true;
+        }
     }
 
     private void BrowseDir_Click(object sender, RoutedEventArgs e)
@@ -136,6 +197,7 @@ public partial class SettingsWindow : Window
         }
 
         var selectedProto = (ProxyProtocolBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "http";
+        var selectedBypassKey = (BypassKeyBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "Alt";
 
         UpdatedSettings = new AppSettings
         {
@@ -154,6 +216,8 @@ public partial class SettingsWindow : Window
             EnableBrowserBridge = BridgeEnableCheck.IsChecked == true,
             BridgePort = bridgePort,
             BridgeToken = BridgeTokenBox.Text.Trim(),
+            BlockedSites = BlockedSitesBox.Text.Trim(),
+            BypassModifierKey = selectedBypassKey,
             AutoStartBrowserDownloads = AutoStartBrowserCheck.IsChecked == true,
             MinimizeToTrayOnClose = MinimizeToTrayCheck.IsChecked == true,
             MonitorClipboard = MonitorClipboardCheck.IsChecked == true,

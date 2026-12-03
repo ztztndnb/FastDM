@@ -156,21 +156,6 @@
                         <TextBlock DockPanel.Dock="Top" Text="下载分类" FontWeight="SemiBold" FontSize="12"
                                    Margin="10,6,8,8" Foreground="{DynamicResource TextSecondaryBrush}"/>
 
-                        <!-- 侧边栏底部实时带宽小卡 -->
-                        <Border DockPanel.Dock="Bottom"
-                                Background="{DynamicResource CardAltBgBrush}"
-                                BorderBrush="{DynamicResource BorderSubtleBrush}"
-                                BorderThickness="1"
-                                CornerRadius="6"
-                                Padding="10,8"
-                                Margin="2,8,2,2">
-                            <StackPanel>
-                                <TextBlock Text="实时吞吐" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                <TextBlock x:Name="SidebarSpeedText" Text="0 B/s" FontSize="16" FontWeight="Bold" Foreground="{DynamicResource PrimaryBrush}" Margin="0,2,0,2"/>
-                                <TextBlock x:Name="SidebarActiveText" Text="当前空闲 · 拖拽链接可新建" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
-                            </StackPanel>
-                        </Border>
-
                         <ListBox x:Name="CategoryList"
                                  Background="Transparent"
                                  BorderThickness="0"
