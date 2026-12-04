@@ -3,8 +3,9 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="FastDM 设置"
         Icon="pack://application:,,,/Assets/app.ico"
-        Height="520" Width="570"
-        ResizeMode="NoResize"
+        Height="560" Width="590"
+        MinHeight="460" MinWidth="520"
+        ResizeMode="CanResize"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource WindowBgBrush}"
         Foreground="{DynamicResource TextPrimaryBrush}">
@@ -23,7 +24,8 @@
             <TabControl>
                 <!-- Tab 1: 下载与限速 -->
                 <TabItem Header="下载与限速">
-                    <Grid Margin="6,14,6,6">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <Grid Margin="6,14,6,6">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
@@ -64,12 +66,14 @@
                         <CheckBox x:Name="OrganizeByCategoryCheck" Grid.Row="4" Grid.Column="0" Grid.ColumnSpan="3"
                                   Content="按文件分类自动归档到子文件夹（Compressed / Programs / Video / Documents / Other）"
                                   Margin="0,12,0,0"/>
-                    </Grid>
+                        </Grid>
+                    </ScrollViewer>
                 </TabItem>
 
                 <!-- Tab 2: 代理设置 -->
                 <TabItem Header="代理设置">
-                    <Grid Margin="6,14,6,6">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <Grid Margin="6,14,6,6">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
@@ -106,12 +110,14 @@
                             <TextBox x:Name="ProxyUserBox" Width="155" Margin="0,0,10,0" ToolTip="代理用户名（无认证请留空）"/>
                             <PasswordBox x:Name="ProxyPassBox" Width="155" ToolTip="代理密码（无认证请留空）"/>
                         </StackPanel>
-                    </Grid>
+                        </Grid>
+                    </ScrollViewer>
                 </TabItem>
 
                 <!-- Tab 3: 浏览器接管与常规 -->
                 <TabItem Header="浏览器接管与常规">
-                    <StackPanel Margin="6,12,6,6">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel Margin="6,12,6,6">
                         <StackPanel Orientation="Horizontal" Margin="0,2,0,8">
                             <CheckBox x:Name="BridgeEnableCheck" Content="启用本地浏览器接管服务" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,18,0"/>
                             <TextBlock Text="监听端口：" VerticalAlignment="Center"/>
@@ -154,7 +160,8 @@
                         <CheckBox x:Name="AutoStartBrowserCheck" Content="浏览器接管到下载时自动开始（取消勾选则弹出新建对话框）" Margin="0,0,0,8"/>
                         <CheckBox x:Name="MinimizeToTrayCheck" Content="点击关闭按钮时最小化到系统托盘（后台继续下载与接管）" Margin="0,0,0,8"/>
                         <CheckBox x:Name="MonitorClipboardCheck" Content="后台自动监听剪贴板中的可下载文件链接"/>
-                    </StackPanel>
+                        </StackPanel>
+                    </ScrollViewer>
                 </TabItem>
             </TabControl>
         </Border>

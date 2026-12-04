@@ -3,8 +3,11 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="刷新失效下载地址（保留断点续传）"
         Icon="pack://application:,,,/Assets/app.ico"
-        Height="340" Width="590"
-        ResizeMode="NoResize"
+        Width="590"
+        MinWidth="460"
+        SizeToContent="Height"
+        MaxHeight="680"
+        ResizeMode="CanResize"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource WindowBgBrush}"
         Foreground="{DynamicResource TextPrimaryBrush}">
@@ -20,7 +23,8 @@
                 BorderThickness="1"
                 CornerRadius="8"
                 Padding="14">
-            <Grid>
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
@@ -48,7 +52,8 @@
 
                 <CheckBox x:Name="ResumeNowCheck" Grid.Row="4" Grid.Column="1"
                           Content="更新后立即保留 .fastdm 断点继续下载" IsChecked="True" Margin="0,10,0,0"/>
-            </Grid>
+                </Grid>
+            </ScrollViewer>
         </Border>
     </DockPanel>
 </Window>

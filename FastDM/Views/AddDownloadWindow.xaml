@@ -3,8 +3,11 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="新建下载任务"
         Icon="pack://application:,,,/Assets/app.ico"
-        Height="315" Width="570"
-        ResizeMode="NoResize"
+        Width="580"
+        MinWidth="460"
+        SizeToContent="Height"
+        MaxHeight="680"
+        ResizeMode="CanResize"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource WindowBgBrush}"
         Foreground="{DynamicResource TextPrimaryBrush}">
@@ -20,35 +23,37 @@
                 BorderThickness="1"
                 CornerRadius="8"
                 Padding="14">
-            <Grid>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="Auto"/>
-                </Grid.RowDefinitions>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="84"/>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="84"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
 
-                <TextBlock Grid.Row="0" Grid.Column="0" Text="下载地址：" VerticalAlignment="Center" Margin="0,6"/>
-                <TextBox x:Name="UrlBox" Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,6"/>
+                    <TextBlock Grid.Row="0" Grid.Column="0" Text="下载地址：" VerticalAlignment="Center" Margin="0,6"/>
+                    <TextBox x:Name="UrlBox" Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,6"/>
 
-                <TextBlock Grid.Row="1" Grid.Column="0" Text="文件名：" VerticalAlignment="Center" Margin="0,6"/>
-                <TextBox x:Name="FileNameBox" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,6" ToolTip="留空将自动从响应头或重定向 URL 识别"/>
+                    <TextBlock Grid.Row="1" Grid.Column="0" Text="文件名：" VerticalAlignment="Center" Margin="0,6"/>
+                    <TextBox x:Name="FileNameBox" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,6" ToolTip="留空将自动从响应头或重定向 URL 识别"/>
 
-                <TextBlock Grid.Row="2" Grid.Column="0" Text="保存目录：" VerticalAlignment="Center" Margin="0,6"/>
-                <TextBox x:Name="SaveDirBox" Grid.Row="2" Grid.Column="1" Margin="0,6,8,6"/>
-                <Button Grid.Row="2" Grid.Column="2" Content="浏览..." Style="{StaticResource ToolbarButtonStyle}" Margin="0,6" Click="BrowseDir_Click"/>
+                    <TextBlock Grid.Row="2" Grid.Column="0" Text="保存目录：" VerticalAlignment="Center" Margin="0,6"/>
+                    <TextBox x:Name="SaveDirBox" Grid.Row="2" Grid.Column="1" Margin="0,6,8,6"/>
+                    <Button Grid.Row="2" Grid.Column="2" Content="浏览..." Style="{StaticResource ToolbarButtonStyle}" Margin="0,6" Click="BrowseDir_Click"/>
 
-                <TextBlock Grid.Row="3" Grid.Column="0" Text="线程数量：" VerticalAlignment="Center" Margin="0,6"/>
-                <StackPanel Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,6">
-                    <TextBox x:Name="ThreadsBox" Width="72"/>
-                    <CheckBox x:Name="StartNowCheck" Content="添加后立即开始下载" IsChecked="True" VerticalAlignment="Center" Margin="20,0,0,0"/>
-                </StackPanel>
-            </Grid>
+                    <TextBlock Grid.Row="3" Grid.Column="0" Text="线程数量：" VerticalAlignment="Center" Margin="0,6"/>
+                    <StackPanel Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,6">
+                        <TextBox x:Name="ThreadsBox" Width="72"/>
+                        <CheckBox x:Name="StartNowCheck" Content="添加后立即开始下载" IsChecked="True" VerticalAlignment="Center" Margin="20,0,0,0"/>
+                    </StackPanel>
+                </Grid>
+            </ScrollViewer>
         </Border>
     </DockPanel>
 </Window>

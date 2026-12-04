@@ -308,7 +308,7 @@
                                           GridLinesVisibility="Horizontal"
                                           HorizontalGridLinesBrush="{DynamicResource BorderSubtleBrush}"
                                           HeadersVisibility="Column"
-                                          RowHeight="48"
+                                          RowHeight="42"
                                           BorderThickness="0"
                                           Background="{DynamicResource CardBgBrush}"
                                           SelectionChanged="TaskGrid_SelectionChanged"
@@ -331,15 +331,15 @@
                                     </DataGrid.ContextMenu>
 
                                     <DataGrid.Columns>
-                                        <!-- 文件名（带类型徽标 + 副标题） -->
-                                        <DataGridTemplateColumn Header="文件信息" Width="*" MinWidth="220">
+                                        <!-- 文件名（带类型徽标） -->
+                                        <DataGridTemplateColumn Header="文件名" Width="*" MinWidth="200">
                                             <DataGridTemplateColumn.CellTemplate>
                                                 <DataTemplate>
                                                     <DockPanel Margin="4,0">
                                                         <Border DockPanel.Dock="Left"
                                                                 Background="{DynamicResource PrimarySoftBrush}"
                                                                 CornerRadius="5"
-                                                                Width="36" Height="28"
+                                                                Width="36" Height="26"
                                                                 Margin="0,0,10,0"
                                                                 VerticalAlignment="Center">
                                                             <TextBlock Text="{Binding FileTypeTag}"
@@ -347,21 +347,19 @@
                                                                        Foreground="{DynamicResource PrimaryBrush}"
                                                                        HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                                         </Border>
-                                                        <StackPanel VerticalAlignment="Center">
-                                                            <TextBlock Text="{Binding FileName}"
-                                                                       FontWeight="SemiBold" FontSize="12.5"
-                                                                       Foreground="{DynamicResource TextPrimaryBrush}"
-                                                                       TextTrimming="CharacterEllipsis"/>
-                                                            <TextBlock Text="{Binding SubtitleDisplay}"
-                                                                       FontSize="11"
-                                                                       Foreground="{DynamicResource TextSecondaryBrush}"
-                                                                       TextTrimming="CharacterEllipsis"
-                                                                       Margin="0,2,0,0"/>
-                                                        </StackPanel>
+                                                        <TextBlock Text="{Binding FileName}"
+                                                                   ToolTip="{Binding FileName}"
+                                                                   FontWeight="SemiBold" FontSize="12.5"
+                                                                   Foreground="{DynamicResource TextPrimaryBrush}"
+                                                                   VerticalAlignment="Center"
+                                                                   TextTrimming="CharacterEllipsis"/>
                                                     </DockPanel>
                                                 </DataTemplate>
                                             </DataGridTemplateColumn.CellTemplate>
                                         </DataGridTemplateColumn>
+
+                                        <!-- 文件总大小 -->
+                                        <DataGridTextColumn Header="文件总大小" Binding="{Binding TotalSizeDisplay}" Width="92"/>
 
                                         <!-- 彩色状态胶囊 -->
                                         <DataGridTemplateColumn Header="状态" Width="116">

@@ -3,8 +3,11 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="文件哈希校验 (MD5 / SHA-256)"
         Icon="pack://application:,,,/Assets/app.ico"
-        Height="360" Width="630"
-        ResizeMode="NoResize"
+        Width="630"
+        MinWidth="500"
+        SizeToContent="Height"
+        MaxHeight="680"
+        ResizeMode="CanResize"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource WindowBgBrush}"
         Foreground="{DynamicResource TextPrimaryBrush}">
@@ -19,7 +22,8 @@
                 BorderThickness="1"
                 CornerRadius="8"
                 Padding="14">
-            <StackPanel>
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel>
                 <TextBlock x:Name="FileInfoText" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis" Margin="0,0,0,8"/>
 
                 <ProgressBar x:Name="HashProgressBar" Style="{StaticResource ModernProgressBarStyle}" Minimum="0" Maximum="100" Height="8" Margin="0,0,0,12"/>
@@ -51,7 +55,8 @@
                         <TextBlock x:Name="CompareResultText" Margin="0,8,0,0" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Text="等待输入期望哈希值..."/>
                     </StackPanel>
                 </Border>
-            </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
         </Border>
     </DockPanel>
 </Window>
