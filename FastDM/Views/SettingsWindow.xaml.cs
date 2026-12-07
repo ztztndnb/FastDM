@@ -182,9 +182,8 @@ public partial class SettingsWindow : Window
             return;
         }
 
-        int proxyPort = 7890;
-        if (UseProxyCheck.IsChecked == true &&
-            (!int.TryParse(ProxyPortBox.Text.Trim(), out proxyPort) || proxyPort is < 1 or > 65535))
+        bool useProxy = UseProxyCheck.IsChecked == true;
+        if (!AppSettings.TryResolveProxyPort(ProxyPortBox.Text, UpdatedSettings.ProxyPort, useProxy, out int proxyPort))
         {
             MessageBox.Show("代理端口必须在 1-65535 之间。", "错误", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;

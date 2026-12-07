@@ -27,7 +27,7 @@ function renderDesktopRules(bypassKey, blockedSites) {
     ? "已禁用"
     : `${bypassKey} + 点击`;
   const count = Array.isArray(blockedSites) ? blockedSites.length : 0;
-  desktopRulesBox.textContent = `桌面端规则已同步：绕过快捷键【${keyText}】 · 屏蔽网站【${count} 个】`;
+  desktopRulesBox.textContent = `桌面端规则已同步：绕过快捷键【${keyText}】 | 屏蔽网站【${count} 个】`;
 }
 
 async function checkConnection(port, token) {

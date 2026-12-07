@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -26,27 +27,60 @@ public partial class MainWindow : Window
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
 
-    private static readonly HashSet<string> ClipboardDownloadExtensions = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly SolidColorBrush[] ChunkPaletteBrushes =
+    [
+        CreateFrozenBrush(38, 166, 154),
+        CreateFrozenBrush(59, 130, 246),
+        CreateFrozenBrush(99, 102, 241),
+        CreateFrozenBrush(34, 197, 94)
+    ];
+
+    private static readonly SolidColorBrush DarkDividerBrush = CreateFrozenBrush(26, 32, 46);
+    private static readonly SolidColorBrush LightAccentBrush = CreateFrozenBrush(25, 118, 210);
+    private static readonly SolidColorBrush DarkAccentBrush = CreateFrozenBrush(59, 130, 246);
+    private static readonly LinearGradientBrush LightAreaBrush = CreateFrozenAreaBrush(25, 118, 210);
+    private static readonly LinearGradientBrush DarkAreaBrush = CreateFrozenAreaBrush(59, 130, 246);
+    private static readonly DoubleCollection GridDashArray = CreateFrozenDashArray();
+
+    private static SolidColorBrush CreateFrozenBrush(byte r, byte g, byte b)
     {
-        ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".zst",
-        ".exe", ".msi", ".msix", ".dmg", ".pkg", ".deb", ".rpm", ".apk", ".iso",
-        ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v",
-        ".mp3", ".flac", ".wav", ".aac",
-        ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".epub", ".bin"
-    };
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
+    private static LinearGradientBrush CreateFrozenAreaBrush(byte r, byte g, byte b)
+    {
+        var brush = new LinearGradientBrush(
+            Color.FromArgb(100, r, g, b),
+            Color.FromArgb(8, r, g, b),
+            90);
+        brush.Freeze();
+        return brush;
+    }
+
+    private static DoubleCollection CreateFrozenDashArray()
+    {
+        var dc = new DoubleCollection { 4, 4 };
+        dc.Freeze();
+        return dc;
+    }
 
     private readonly DownloadManager _manager;
     private readonly BridgeServer _bridgeServer;
     private readonly ICollectionView _taskView;
+    private readonly ObservableCollection<ChunkDisplayRow> _chunkRows = new();
+    private readonly ObservableCollection<string> _logEntries = new();
     private readonly DispatcherTimer _uiTimer;
     private readonly DispatcherTimer _toastTimer;
     private readonly TrayIconService _trayIcon;
     private readonly HashSet<string> _notifiedCompletedIds = new();
     private readonly Queue<double> _speedHistory = new();
-    private readonly Queue<string> _logLines = new();
     private const int MaxSpeedSamples = 60;
     private const int MaxLogLines = 800;
     private int _speedTickCounter;
+    private bool _hasNonZeroSpeedHistory;
+    private volatile bool _uiStateDirty = true;
     private HwndSource? _hwndSource;
     private bool _clipboardListenerActive;
     private string? _lastClipboardUrl;
@@ -65,6 +99,7 @@ public partial class MainWindow : Window
         Title = $"FastDM v{UpdateChecker.CurrentVersion} - 高性能多线程下载器";
 
         _manager = new DownloadManager();
+        BindingOperations.EnableCollectionSynchronization(_manager.Tasks, _manager.TasksSyncRoot);
         ThemeManager.ApplyTheme(_manager.Settings.DarkMode);
         UpdateThemeIcon();
 
@@ -74,6 +109,7 @@ public partial class MainWindow : Window
         _manager.LogReceived += msg => Dispatcher.BeginInvoke(() => AppendLog(msg));
         _manager.TaskUpdated += task =>
         {
+            _uiStateDirty = true;
             if (task.Status == DownloadStatus.Completed && _notifiedCompletedIds.Add(task.Id))
             {
                 Dispatcher.BeginInvoke(() =>
@@ -89,6 +125,8 @@ public partial class MainWindow : Window
         _taskView = CollectionViewSource.GetDefaultView(_manager.Tasks);
         _taskView.Filter = FilterTask;
         TaskGrid.ItemsSource = _taskView;
+        ChunkGrid.ItemsSource = _chunkRows;
+        LogListBox.ItemsSource = _logEntries;
 
         _bridgeServer = new BridgeServer(
             onDownload: HandleBrowserDownloadRequest,
@@ -98,7 +136,7 @@ public partial class MainWindow : Window
                 app = "FastDM",
                 busy = _manager.ActiveDownloadCount > 0,
                 active = _manager.ActiveDownloadCount,
-                queued = _manager.Tasks.Count(t => t.Status == DownloadStatus.Queued),
+                queued = _manager.QueuedCount,
                 config = new
                 {
                     blockedSites = _manager.Settings.GetBlockedSiteList(),
@@ -155,6 +193,14 @@ public partial class MainWindow : Window
 
         SourceInitialized += MainWindow_SourceInitialized;
         Closing += MainWindow_Closing;
+        StateChanged += (_, _) =>
+        {
+            if (IsVisible && WindowState != WindowState.Minimized)
+            {
+                _uiStateDirty = true;
+                RefreshLiveUi();
+            }
+        };
 
         if (startMinimized)
         {
@@ -241,6 +287,8 @@ public partial class MainWindow : Window
             DetailPanelRow.Height = _lastExpandedDetailHeight.Value < 120 ? new GridLength(215) : _lastExpandedDetailHeight;
             _isDetailCollapsed = false;
             DetailChevronPath.Data = Geometry.Parse("M7.41,8.59 L12,13.17 L16.59,8.59 L18,10 L12,16 L6,10 Z");
+            _uiStateDirty = true;
+            RefreshLiveUi();
         }
     }
 
@@ -330,16 +378,11 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(text) || text.Contains('\n') || text.Contains('\r') || text.Contains(' '))
+        if (string.IsNullOrWhiteSpace(text))
             return;
         if (string.Equals(text, _lastClipboardUrl, StringComparison.OrdinalIgnoreCase))
             return;
-        if (!Uri.TryCreate(text, UriKind.Absolute, out var uri) ||
-            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
-            return;
-
-        var ext = System.IO.Path.GetExtension(Uri.UnescapeDataString(uri.AbsolutePath));
-        if (string.IsNullOrEmpty(ext) || !ClipboardDownloadExtensions.Contains(ext))
+        if (!DownloadEngine.IsLikelyDownloadUrl(text))
             return;
         if (_manager.Settings.IsSiteBlocked(text))
             return;
@@ -369,6 +412,8 @@ public partial class MainWindow : Window
         Topmost = true;
         Topmost = false;
         Focus();
+        _uiStateDirty = true;
+        RefreshLiveUi();
     }
 
     private async void ExitApplication()
@@ -415,7 +460,7 @@ public partial class MainWindow : Window
 
         _uiTimer.Stop();
         _toastTimer.Stop();
-        _manager.SaveTasks();
+        _manager.Dispose();
         _bridgeServer.Dispose();
         _trayIcon.Dispose();
     }
@@ -483,6 +528,7 @@ public partial class MainWindow : Window
             autoStart: autoStart,
             organizeByCategory: !isCustomDir && _manager.Settings.OrganizeByCategory);
         TaskGrid.SelectedItem = item;
+        _uiStateDirty = true;
         RefreshCountsAndEmptyState();
         return item;
     }
@@ -624,23 +670,51 @@ public partial class MainWindow : Window
         return true;
     }
 
+    private static void SetTextIfChanged(TextBlock block, string value)
+    {
+        if (!string.Equals(block.Text, value, StringComparison.Ordinal))
+            block.Text = value;
+    }
+
     private void RefreshCountsAndEmptyState()
     {
-        var all = _manager.Tasks;
-        CountAllText.Text = all.Count.ToString();
-        CountDownloadingText.Text = all.Count(t => t.Status is DownloadStatus.Downloading or DownloadStatus.Connecting or DownloadStatus.Reconnecting or DownloadStatus.Queued or DownloadStatus.Paused).ToString();
-        CountCompletedText.Text = all.Count(t => t.Status == DownloadStatus.Completed).ToString();
-        CountCompressedText.Text = all.Count(t => t.Category == FileCategory.Compressed).ToString();
-        CountProgramsText.Text = all.Count(t => t.Category == FileCategory.Programs).ToString();
-        CountVideoText.Text = all.Count(t => t.Category == FileCategory.Video).ToString();
-        CountDocumentsText.Text = all.Count(t => t.Category == FileCategory.Documents).ToString();
-        CountOtherText.Text = all.Count(t => t.Category == FileCategory.Other).ToString();
+        int total = 0, downloading = 0, completed = 0;
+        int compressed = 0, programs = 0, video = 0, documents = 0, other = 0;
+
+        foreach (var t in _manager.Tasks)
+        {
+            total++;
+            if (t.Status == DownloadStatus.Completed)
+                completed++;
+            else if (t.Status is DownloadStatus.Downloading or DownloadStatus.Connecting or DownloadStatus.Reconnecting or DownloadStatus.Queued or DownloadStatus.Paused)
+                downloading++;
+
+            switch (t.Category)
+            {
+                case FileCategory.Compressed: compressed++; break;
+                case FileCategory.Programs: programs++; break;
+                case FileCategory.Video: video++; break;
+                case FileCategory.Documents: documents++; break;
+                default: other++; break;
+            }
+        }
+
+        SetTextIfChanged(CountAllText, total.ToString());
+        SetTextIfChanged(CountDownloadingText, downloading.ToString());
+        SetTextIfChanged(CountCompletedText, completed.ToString());
+        SetTextIfChanged(CountCompressedText, compressed.ToString());
+        SetTextIfChanged(CountProgramsText, programs.ToString());
+        SetTextIfChanged(CountVideoText, video.ToString());
+        SetTextIfChanged(CountDocumentsText, documents.ToString());
+        SetTextIfChanged(CountOtherText, other.ToString());
 
         bool isEmpty = _taskView.IsEmpty;
         EmptyStatePanel.Visibility = isEmpty ? Visibility.Visible : Visibility.Collapsed;
-        EmptyStateTitle.Text = string.IsNullOrWhiteSpace(_searchKeyword)
-            ? "暂无下载任务"
-            : $"未找到匹配「{_searchKeyword}」的任务";
+        SetTextIfChanged(
+            EmptyStateTitle,
+            string.IsNullOrWhiteSpace(_searchKeyword)
+                ? "暂无下载任务"
+                : $"未找到匹配「{_searchKeyword}」的任务");
     }
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -670,6 +744,7 @@ public partial class MainWindow : Window
         double totalSpeed = 0;
         int active = 0;
         int pausedCount = 0;
+        int completedCount = 0;
         long activeTotalBytes = 0;
         long activeDoneBytes = 0;
 
@@ -689,16 +764,17 @@ public partial class MainWindow : Window
             {
                 pausedCount++;
             }
+            else if (t.Status == DownloadStatus.Completed)
+            {
+                completedCount++;
+            }
         }
 
-        var speedStr = $"{DownloadTaskItem.FormatBytes(totalSpeed)}/s";
-        var limitText = _manager.Settings.MaxGlobalSpeedKBps > 0
-            ? $"（限速 {_manager.Settings.MaxGlobalSpeedKBps} KB/s）"
-            : string.Empty;
-        TotalSpeedText.Text = $"总速度: {speedStr}{limitText}";
-        StatusSummaryText.Text = $"共 {_manager.Tasks.Count} 个任务 | 正在下载: {active} | 已完成: {_manager.Tasks.Count(t => t.Status == DownloadStatus.Completed)}";
+        bool isUiVisible = IsVisible && WindowState != WindowState.Minimized;
+        bool wasDirty = _uiStateDirty;
+        _uiStateDirty = false;
 
-        RefreshCountsAndEmptyState();
+        var speedStr = $"{DownloadTaskItem.FormatBytes(totalSpeed)}/s";
 
         if (active > 0)
         {
@@ -728,17 +804,55 @@ public partial class MainWindow : Window
             : "FastDM - 空闲就绪";
         _trayIcon.UpdateTooltip(trayText);
 
-        if (++_speedTickCounter >= 4)
+        bool sampleTick = ++_speedTickCounter >= 4;
+        if (sampleTick)
         {
             _speedTickCounter = 0;
-            _speedHistory.Enqueue(totalSpeed);
-            while (_speedHistory.Count > MaxSpeedSamples)
-                _speedHistory.Dequeue();
-            DrawSpeedChart(totalSpeed);
+            if (active > 0 || totalSpeed > 0 || _hasNonZeroSpeedHistory || _speedHistory.Count < 2)
+            {
+                _speedHistory.Enqueue(totalSpeed);
+                while (_speedHistory.Count > MaxSpeedSamples)
+                    _speedHistory.Dequeue();
+                _hasNonZeroSpeedHistory = _speedHistory.Any(v => v > 0);
+            }
+        }
+
+        // 窗口隐藏到托盘或最小化时跳过重绘，显著降低后台空闲 CPU 占用
+        if (!isUiVisible)
+            return;
+
+        // 空闲且无状态变更时跳过高频控件重绘，仅在速度曲线仍在衰减或状态脏时更新
+        bool shouldRefreshControls = active > 0 || wasDirty;
+        if (shouldRefreshControls)
+        {
+            var limitText = _manager.Settings.MaxGlobalSpeedKBps > 0
+                ? $"（限速 {_manager.Settings.MaxGlobalSpeedKBps} KB/s）"
+                : string.Empty;
+            SetTextIfChanged(TotalSpeedText, $"总速度: {speedStr}{limitText}");
+            SetTextIfChanged(StatusSummaryText, $"共 {_manager.Tasks.Count} 个任务 | 正在下载: {active} | 已完成: {completedCount}");
+            RefreshCountsAndEmptyState();
         }
 
         if (!_isDetailCollapsed)
+        {
+            int tabIndex = DetailTabControl.SelectedIndex;
+            if (tabIndex == 0 && shouldRefreshControls)
+                UpdateSelectedTaskDetails();
+            else if (tabIndex == 1 && (sampleTick || wasDirty) && (active > 0 || _hasNonZeroSpeedHistory || wasDirty))
+                DrawSpeedChart(totalSpeed);
+        }
+    }
+
+    private void DetailTabControl_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded || _isDetailCollapsed || !ReferenceEquals(e.Source, DetailTabControl))
+            return;
+        if (DetailTabControl.SelectedIndex == 0)
             UpdateSelectedTaskDetails();
+        else if (DetailTabControl.SelectedIndex == 1)
+            DrawSpeedChart(_speedHistory.Count > 0 ? _speedHistory.Last() : 0);
+        else if (DetailTabControl.SelectedIndex == 2 && _logEntries.Count > 0)
+            LogListBox.ScrollIntoView(_logEntries[^1]);
     }
 
     private void SpeedChartCanvas_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -765,9 +879,8 @@ public partial class MainWindow : Window
 
         var gridBrush = TryFindResource("ChartGridBrush") as Brush ?? Brushes.LightGray;
         var labelBrush = TryFindResource("TextSecondaryBrush") as Brush ?? Brushes.Gray;
-        var accentColor = ThemeManager.IsDarkMode
-            ? Color.FromRgb(59, 130, 246)
-            : Color.FromRgb(25, 118, 210);
+        var accentBrush = ThemeManager.IsDarkMode ? DarkAccentBrush : LightAccentBrush;
+        var areaBrush = ThemeManager.IsDarkMode ? DarkAreaBrush : LightAreaBrush;
 
         for (int i = 1; i <= 3; i++)
         {
@@ -780,7 +893,7 @@ public partial class MainWindow : Window
                 Y2 = y,
                 Stroke = gridBrush,
                 StrokeThickness = 1,
-                StrokeDashArray = new DoubleCollection { 4, 4 }
+                StrokeDashArray = GridDashArray
             };
             canvas.Children.Add(gridLine);
         }
@@ -818,17 +931,14 @@ public partial class MainWindow : Window
         var area = new Polygon
         {
             Points = areaPoints,
-            Fill = new LinearGradientBrush(
-                Color.FromArgb(100, accentColor.R, accentColor.G, accentColor.B),
-                Color.FromArgb(8, accentColor.R, accentColor.G, accentColor.B),
-                90)
+            Fill = areaBrush
         };
         canvas.Children.Add(area);
 
         var polyline = new Polyline
         {
             Points = linePoints,
-            Stroke = new SolidColorBrush(accentColor),
+            Stroke = accentBrush,
             StrokeThickness = 2
         };
         canvas.Children.Add(polyline);
@@ -838,17 +948,19 @@ public partial class MainWindow : Window
     {
         if (TaskGrid.SelectedItem is not DownloadTaskItem task)
         {
-            SelectedTaskInfoText.Text = "请选择一个下载任务查看各线程分块实时进度";
+            SetTextIfChanged(SelectedTaskInfoText, "请选择一个下载任务查看各线程分块实时进度");
             ChunkCanvas.Children.Clear();
-            ChunkGrid.ItemsSource = null;
+            if (_chunkRows.Count > 0)
+                _chunkRows.Clear();
             return;
         }
 
-        SelectedTaskInfoText.Text =
-            $"{task.FileName}  |  {DownloadTaskItem.FormatBytes(task.DownloadedBytes)} / {task.TotalSizeDisplay}  |  {task.StatusDisplay}  |  {task.FullPath}";
+        SetTextIfChanged(
+            SelectedTaskInfoText,
+            $"{task.FileName}  |  {DownloadTaskItem.FormatBytes(task.DownloadedBytes)} / {task.TotalSizeDisplay}  |  {task.StatusDisplay}  |  {task.FullPath}");
 
         var snapshot = task.SnapshotChunks();
-        ChunkGrid.ItemsSource = snapshot;
+        ChunkDisplayRow.SyncCollection(_chunkRows, snapshot);
         DrawChunkBar(task.TotalSize, snapshot);
     }
 
@@ -860,17 +972,7 @@ public partial class MainWindow : Window
         if (width <= 2 || height <= 2 || totalSize <= 0 || chunks.Count == 0)
             return;
 
-        Color[] palette =
-        [
-            Color.FromRgb(38, 166, 154),
-            Color.FromRgb(59, 130, 246),
-            Color.FromRgb(99, 102, 241),
-            Color.FromRgb(34, 197, 94)
-        ];
-
-        var dividerBrush = ThemeManager.IsDarkMode
-            ? new SolidColorBrush(Color.FromRgb(26, 32, 46))
-            : Brushes.White;
+        var dividerBrush = ThemeManager.IsDarkMode ? DarkDividerBrush : Brushes.White;
 
         for (int i = 0; i < chunks.Count; i++)
         {
@@ -885,7 +987,7 @@ public partial class MainWindow : Window
                 {
                     Width = Math.Max(1, fillX - x0),
                     Height = height,
-                    Fill = new SolidColorBrush(palette[i % palette.Length])
+                    Fill = ChunkPaletteBrushes[i % ChunkPaletteBrushes.Length]
                 };
                 Canvas.SetLeft(rect, x0);
                 Canvas.SetTop(rect, 0);
@@ -973,6 +1075,7 @@ public partial class MainWindow : Window
         if (sender is Button { Tag: DownloadTaskItem item })
         {
             await _manager.DeleteTaskAsync(item, deleteFiles: false);
+            _uiStateDirty = true;
             RefreshCountsAndEmptyState();
             ShowToast($"已移除任务：{item.FileName}");
         }
@@ -1045,6 +1148,7 @@ public partial class MainWindow : Window
         if (selected.Count == 0) return;
         foreach (var item in selected)
             await _manager.DeleteTaskAsync(item, deleteFiles: false);
+        _uiStateDirty = true;
         RefreshCountsAndEmptyState();
         ShowToast($"已移除 {selected.Count} 个任务");
     }
@@ -1062,6 +1166,7 @@ public partial class MainWindow : Window
 
         foreach (var item in selected)
             await _manager.DeleteTaskAsync(item, deleteFiles: true);
+        _uiStateDirty = true;
         RefreshCountsAndEmptyState();
         ShowToast($"已删除 {selected.Count} 个任务及本地文件");
     }
@@ -1095,6 +1200,7 @@ public partial class MainWindow : Window
     {
         if (TaskGrid.SelectedItem is DownloadTaskItem item)
         {
+            _lastClipboardUrl = item.Url.Trim();
             Clipboard.SetText(item.Url);
             ShowToast("已复制下载链接到剪贴板");
         }
@@ -1126,6 +1232,7 @@ public partial class MainWindow : Window
             _manager.UpdateSettings(dlg.UpdatedSettings);
             RefreshSettingsBadges();
             ApplyBridgeSetting();
+            _uiStateDirty = true;
             ShowToast("设置已保存生效");
         }
     }
@@ -1140,7 +1247,9 @@ public partial class MainWindow : Window
         {
             var checker = new UpdateChecker();
             var result = await checker.CheckLatestReleaseAsync(
-                proxyAddress: _manager.Settings.GetProxyAddress());
+                proxyAddress: _manager.Settings.GetProxyAddress(),
+                proxyUsername: _manager.Settings.ProxyUsername,
+                proxyPassword: _manager.Settings.ProxyPassword);
 
             if (result.HasUpdate)
             {
@@ -1206,24 +1315,35 @@ public partial class MainWindow : Window
     private void AppendLog(string message)
     {
         var entry = $"[{DateTime.Now:HH:mm:ss}] {message}";
-        _logLines.Enqueue(entry);
-        if (_logLines.Count > MaxLogLines)
+        _logEntries.Add(entry);
+        while (_logEntries.Count > MaxLogLines)
+            _logEntries.RemoveAt(0);
+
+        if (IsVisible && WindowState != WindowState.Minimized && !_isDetailCollapsed && DetailTabControl.SelectedIndex == 2)
+            LogListBox.ScrollIntoView(entry);
+    }
+
+    private void CopySelectedLog_Click(object sender, RoutedEventArgs e)
+    {
+        if (LogListBox.SelectedItem is string line)
         {
-            while (_logLines.Count > MaxLogLines)
-                _logLines.Dequeue();
-            LogTextBox.Text = string.Join(Environment.NewLine, _logLines) + Environment.NewLine;
+            Clipboard.SetText(line);
+            ShowToast("已复制选中日志");
         }
-        else
+    }
+
+    private void CopyAllLog_Click(object sender, RoutedEventArgs e)
+    {
+        if (_logEntries.Count > 0)
         {
-            LogTextBox.AppendText(entry + Environment.NewLine);
+            Clipboard.SetText(string.Join(Environment.NewLine, _logEntries));
+            ShowToast("已复制全部运行日志");
         }
-        LogTextBox.ScrollToEnd();
     }
 
     private void ClearLog_Click(object sender, RoutedEventArgs e)
     {
-        _logLines.Clear();
-        LogTextBox.Clear();
+        _logEntries.Clear();
         ShowToast("日志已清空");
     }
 }

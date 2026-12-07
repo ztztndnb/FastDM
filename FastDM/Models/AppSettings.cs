@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using FastDM.Core;
 
 namespace FastDM.Models;
 
@@ -77,6 +78,24 @@ public sealed class AppSettings
         };
     }
 
+    public static bool TryResolveProxyPort(string? portText, int fallbackPort, bool useProxy, out int port)
+    {
+        bool validInput = int.TryParse((portText ?? string.Empty).Trim(), out int parsed) &&
+                          parsed is >= 1 and <= 65535;
+        if (validInput)
+        {
+            port = parsed;
+            return true;
+        }
+        if (useProxy)
+        {
+            port = 0;
+            return false;
+        }
+        port = fallbackPort is >= 1 and <= 65535 ? fallbackPort : 7890;
+        return true;
+    }
+
     public string? GetProxyAddress()
     {
         if (!UseProxy || ProxyPort is < 1 or > 65535)
@@ -99,15 +118,18 @@ public sealed class AppSettings
 
     public static string GetSettingsPath() => Path.Combine(GetDataDirectory(), "settings.json");
 
-    public static AppSettings Load()
+    public static AppSettings Load(string? customPath = null)
     {
-        var path = GetSettingsPath();
+        var path = customPath ?? GetSettingsPath();
         if (!File.Exists(path))
             return new AppSettings();
         try
         {
             var json = File.ReadAllText(path);
-            return JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
+            var settings = JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
+            settings.ProxyPassword = SecretProtector.Unprotect(settings.ProxyPassword);
+            settings.BridgeToken = SecretProtector.Unprotect(settings.BridgeToken);
+            return settings;
         }
         catch
         {
@@ -115,11 +137,42 @@ public sealed class AppSettings
         }
     }
 
-    public void Save()
+    public void Save(string? customPath = null)
     {
-        var path = GetSettingsPath();
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(path, json);
+        var path = customPath ?? GetSettingsPath();
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+
+        var persisted = new AppSettings
+        {
+            DefaultSaveDirectory = DefaultSaveDirectory,
+            DefaultThreads = DefaultThreads,
+            MaxRetries = MaxRetries,
+            TimeoutSeconds = TimeoutSeconds,
+            MaxConcurrentDownloads = MaxConcurrentDownloads,
+            MaxGlobalSpeedKBps = MaxGlobalSpeedKBps,
+            UseProxy = UseProxy,
+            ProxyProtocol = ProxyProtocol,
+            ProxyHost = ProxyHost,
+            ProxyPort = ProxyPort,
+            ProxyUsername = ProxyUsername,
+            ProxyPassword = SecretProtector.Protect(ProxyPassword),
+            EnableBrowserBridge = EnableBrowserBridge,
+            BridgePort = BridgePort,
+            BridgeToken = SecretProtector.Protect(BridgeToken),
+            BlockedSites = BlockedSites,
+            BypassModifierKey = BypassModifierKey,
+            AutoStartBrowserDownloads = AutoStartBrowserDownloads,
+            MinimizeToTrayOnClose = MinimizeToTrayOnClose,
+            MonitorClipboard = MonitorClipboard,
+            OrganizeByCategory = OrganizeByCategory,
+            DarkMode = DarkMode
+        };
+
+        var json = JsonSerializer.Serialize(persisted, new JsonSerializerOptions { WriteIndented = true });
+        var tmp = path + ".tmp";
+        File.WriteAllText(tmp, json);
+        File.Move(tmp, path, overwrite: true);
     }
 }

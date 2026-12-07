@@ -1,6 +1,6 @@
 ; FastDM Inno Setup 6 安装包脚本
 #define MyAppName "FastDM"
-#define MyAppVersion "1.0.8.261204"
+#define MyAppVersion "1.0.9.261207"
 #define MyAppPublisher "FastDM"
 #define MyAppURL "https://github.com/ztztndnb/FastDM"
 #define MyAppExeName "FastDM.exe"
@@ -12,7 +12,7 @@
   #define OutputDirPath "..\dist"
 #endif
 #ifndef OutputName
-  #define OutputName "FastDM-Setup-1.0.8.261204"
+  #define OutputName "FastDM-Setup-1.0.9.261207"
 #endif
 
 [Setup]

@@ -30,7 +30,7 @@ public sealed class UpdateChecker
                 int plus = raw.IndexOf('+');
                 return (plus >= 0 ? raw[..plus] : raw).Trim();
             }
-            return "1.0.1.261128";
+            return "1.0.9.261207";
         }
     }
 
@@ -72,11 +72,18 @@ public sealed class UpdateChecker
         bool noProxy = false,
         string? currentVersionOverride = null,
         string apiUrl = DefaultLatestReleaseApi,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? proxyUsername = null,
+        string? proxyPassword = null)
     {
         var current = currentVersionOverride ?? CurrentVersion;
         using var client = DownloadEngine.CreateHttpClient(
-            new EngineOptions(ProxyAddress: proxyAddress, NoProxy: noProxy, TimeoutSeconds: 15),
+            new EngineOptions(
+                ProxyAddress: proxyAddress,
+                ProxyUsername: proxyUsername,
+                ProxyPassword: proxyPassword,
+                NoProxy: noProxy,
+                TimeoutSeconds: 15),
             maxConnections: 4);
 
         using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);

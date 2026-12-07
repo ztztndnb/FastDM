@@ -10,12 +10,44 @@ const DEFAULT_SETTINGS = {
   desktopBypassKey: "Alt"
 };
 
-let bypassUntil = 0;
+let bypassUntilMemory = 0;
 let lastConfigSync = 0;
+
+async function setBypassOnce(ttlMs = 3000) {
+  const until = Date.now() + ttlMs;
+  bypassUntilMemory = until;
+  try {
+    if (chrome.storage && chrome.storage.session) {
+      await chrome.storage.session.set({ bypassUntil: until });
+    }
+  } catch (_err) {}
+}
+
+async function consumeBypassIfActive() {
+  const now = Date.now();
+  let until = bypassUntilMemory;
+  try {
+    if (chrome.storage && chrome.storage.session) {
+      const res = await chrome.storage.session.get({ bypassUntil: 0 });
+      until = Math.max(until, Number(res.bypassUntil) || 0);
+    }
+  } catch (_err) {}
+
+  if (now <= until) {
+    bypassUntilMemory = 0;
+    try {
+      if (chrome.storage && chrome.storage.session) {
+        await chrome.storage.session.set({ bypassUntil: 0 });
+      }
+    } catch (_err) {}
+    return true;
+  }
+  return false;
+}
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === "BYPASS_ONCE") {
-    bypassUntil = Date.now() + 3000;
+    void setBypassOnce(3000);
   } else if (msg && msg.type === "SYNC_DESKTOP_CONFIG") {
     syncDesktopConfig(true).then((cfg) => sendResponse({ ok: Boolean(cfg), config: cfg }));
     return true;
@@ -172,16 +204,16 @@ function isHttpUrl(url) {
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
   (async () => {
     try {
-      await syncDesktopConfig(false);
+      // 拦截热路径不阻塞等待桌面端同步，异步后台刷新缓存，避免未启动软件时拖慢浏览器原生下载
+      void syncDesktopConfig(false);
       const settings = await getSettings();
       if (!settings.enabled) {
         suggest();
         return;
       }
 
-      // 桌面端配置的绕过快捷键触发
-      if (String(settings.desktopBypassKey).toLowerCase() !== "none" && Date.now() <= bypassUntil) {
-        bypassUntil = 0;
+      // 桌面端配置的绕过快捷键触发（通过 chrome.storage.session 跨 MV3 Service Worker 休眠持久化）
+      if (String(settings.desktopBypassKey).toLowerCase() !== "none" && await consumeBypassIfActive()) {
         suggest();
         return;
       }
@@ -208,7 +240,10 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
         return;
       }
 
-      const cookies = await getCookieHeader(url);
+      let cookies = await getCookieHeader(url);
+      if (!cookies && item.url && item.url !== url && isHttpUrl(item.url)) {
+        cookies = await getCookieHeader(item.url);
+      }
       const accepted = await sendToFastDM(
         {
           url,

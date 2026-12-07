@@ -258,7 +258,7 @@ public sealed class DownloadTaskItem : INotifyPropertyChanged
             var sizeInfo = TotalSize > 0
                 ? $"{FormatBytes(DownloadedBytes)} / {FormatBytes(TotalSize)}"
                 : FormatBytes(DownloadedBytes);
-            return string.IsNullOrEmpty(host) ? sizeInfo : $"{sizeInfo} · {host}";
+            return string.IsNullOrEmpty(host) ? sizeInfo : $"{sizeInfo} | {host}";
         }
     }
 

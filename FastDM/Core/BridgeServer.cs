@@ -13,11 +13,14 @@ public sealed record BrowserDownloadRequest(
 
 public sealed class BridgeServer : IDisposable
 {
+    public const int DefaultMaxRequestBodyBytes = 1024 * 1024; // 1 MB
+
     private readonly Func<BrowserDownloadRequest, object> _onDownload;
     private readonly Func<object> _onPing;
     private readonly Func<string?>? _tokenProvider;
     private readonly Func<object>? _configProvider;
     private readonly Func<string, bool>? _isSiteBlocked;
+    private readonly int _maxRequestBodyBytes;
     private HttpListener? _listener;
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
@@ -30,13 +33,15 @@ public sealed class BridgeServer : IDisposable
         Func<object> onPing,
         Func<string?>? tokenProvider = null,
         Func<object>? configProvider = null,
-        Func<string, bool>? isSiteBlocked = null)
+        Func<string, bool>? isSiteBlocked = null,
+        int maxRequestBodyBytes = DefaultMaxRequestBodyBytes)
     {
         _onDownload = onDownload;
         _onPing = onPing;
         _tokenProvider = tokenProvider;
         _configProvider = configProvider;
         _isSiteBlocked = isSiteBlocked;
+        _maxRequestBodyBytes = Math.Max(1024, maxRequestBodyBytes);
     }
 
     public void Start(int port)
@@ -167,8 +172,19 @@ public sealed class BridgeServer : IDisposable
 
             if (req.HttpMethod == "POST" && path == "/api/download")
             {
-                using var reader = new StreamReader(req.InputStream, Encoding.UTF8);
-                var body = await reader.ReadToEndAsync();
+                if (req.ContentLength64 > _maxRequestBodyBytes)
+                {
+                    await WriteJsonAsync(resp, 413, new { ok = false, error = "请求体超过大小限制" });
+                    return;
+                }
+
+                var (body, tooLarge) = await ReadBoundedBodyAsync(req.InputStream, _maxRequestBodyBytes);
+                if (tooLarge)
+                {
+                    await WriteJsonAsync(resp, 413, new { ok = false, error = "请求体超过大小限制" });
+                    return;
+                }
+
                 using var doc = JsonDocument.Parse(body);
                 var root = doc.RootElement;
 
@@ -214,6 +230,28 @@ public sealed class BridgeServer : IDisposable
                 // 忽略写入失败
             }
         }
+    }
+
+    private static async Task<(string Body, bool TooLarge)> ReadBoundedBodyAsync(Stream stream, int maxBytes)
+    {
+        using var ms = new MemoryStream();
+        byte[] buffer = new byte[Math.Min(8192, maxBytes + 1)];
+        int total = 0;
+
+        while (true)
+        {
+            int read = await stream.ReadAsync(buffer);
+            if (read == 0)
+                break;
+
+            total += read;
+            if (total > maxBytes)
+                return (string.Empty, true);
+
+            ms.Write(buffer, 0, read);
+        }
+
+        return (Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length), false);
     }
 
     private static async Task WriteJsonAsync(HttpListenerResponse resp, int statusCode, object payload)

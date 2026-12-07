@@ -558,7 +558,7 @@
                                       Fill="{DynamicResource TextSecondaryBrush}"/>
                             </Button>
 
-                            <TabControl x:Name="DetailTabControl">
+                            <TabControl x:Name="DetailTabControl" SelectionChanged="DetailTabControl_SelectionChanged">
                                 <TabItem Header="分块传输详情">
                                     <Grid Margin="2,6,2,0">
                                         <Grid.RowDefinitions>
@@ -616,14 +616,35 @@
                                 <TabItem Header="运行日志">
                                     <DockPanel Margin="2,6,2,0">
                                         <Button DockPanel.Dock="Top" Content="清空日志" Style="{StaticResource ToolbarButtonStyle}" Padding="8,3" Margin="0,0,0,4" HorizontalAlignment="Right" Click="ClearLog_Click"/>
-                                        <TextBox x:Name="LogTextBox"
-                                                 IsReadOnly="True"
-                                                 VerticalContentAlignment="Top"
-                                                 VerticalScrollBarVisibility="Auto"
-                                                 HorizontalScrollBarVisibility="Auto"
+                                        <ListBox x:Name="LogListBox"
+                                                 VirtualizingPanel.IsVirtualizing="True"
+                                                 VirtualizingPanel.VirtualizationMode="Recycling"
+                                                 ScrollViewer.CanContentScroll="True"
+                                                 ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                                 ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                                 Background="{DynamicResource InputBgBrush}"
+                                                 Foreground="{DynamicResource TextPrimaryBrush}"
+                                                 BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                                 BorderThickness="1"
                                                  FontFamily="Consolas"
                                                  FontSize="11.5"
-                                                 Padding="6"/>
+                                                 Padding="4">
+                                            <ListBox.ContextMenu>
+                                                <ContextMenu>
+                                                    <MenuItem Header="复制选中日志" Click="CopySelectedLog_Click"/>
+                                                    <MenuItem Header="复制全部日志" Click="CopyAllLog_Click"/>
+                                                    <Separator/>
+                                                    <MenuItem Header="清空日志" Click="ClearLog_Click"/>
+                                                </ContextMenu>
+                                            </ListBox.ContextMenu>
+                                            <ListBox.ItemContainerStyle>
+                                                <Style TargetType="ListBoxItem">
+                                                    <Setter Property="Padding" Value="4,1"/>
+                                                    <Setter Property="BorderThickness" Value="0"/>
+                                                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                                </Style>
+                                            </ListBox.ItemContainerStyle>
+                                        </ListBox>
                                     </DockPanel>
                                 </TabItem>
                             </TabControl>

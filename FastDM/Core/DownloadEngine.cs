@@ -28,13 +28,24 @@ public sealed record EngineOptions(
     int TimeoutSeconds = 30,
     int BufferSize = 128 * 1024,
     long MinDynamicSplitBytes = 512 * 1024,
-    BandwidthLimiter? BandwidthLimiter = null);
+    BandwidthLimiter? BandwidthLimiter = null,
+    Func<string, string, bool>? IsPathOccupiedByOtherTask = null);
 
 public sealed class DownloadEngine
 {
+    private sealed class NonRetryableDownloadException(string message) : IOException(message);
+
+    private sealed class RetryableHttpException(string message, TimeSpan? retryAfter) : IOException(message)
+    {
+        public TimeSpan? RetryAfter { get; } = retryAfter;
+    }
+
     private const string DefaultUserAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
+    private static readonly object PathReservationLock = new();
+    private static readonly Dictionary<string, string> ActivePathReservations = new(StringComparer.OrdinalIgnoreCase);
 
     public static HttpClient CreateHttpClient(EngineOptions options, int maxConnections = 32)
     {
@@ -109,6 +120,50 @@ public sealed class DownloadEngine
         "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
         "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
     };
+
+    private static readonly HashSet<string> ClipboardDownloadExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".zst",
+        ".exe", ".msi", ".msix", ".dmg", ".pkg", ".deb", ".rpm", ".apk", ".iso",
+        ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v",
+        ".mp3", ".flac", ".wav", ".aac",
+        ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".epub", ".bin"
+    };
+
+    /// <summary>
+    /// 判断剪贴板文本是否为可下载直链（兼容路径后缀以及 OSS / S3 / COS / CDN 查询参数中的文件名）。
+    /// </summary>
+    public static bool IsLikelyDownloadUrl(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+
+        var trimmed = text.Trim();
+        if (trimmed.Contains('\n') || trimmed.Contains('\r') || trimmed.Contains(' '))
+            return false;
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            return false;
+
+        var fromQuery = ExtractFileNameFromQuery(uri.Query);
+        if (!string.IsNullOrWhiteSpace(fromQuery))
+        {
+            var qExt = Path.GetExtension(SanitizeFileName(fromQuery));
+            if (!string.IsNullOrEmpty(qExt) && ClipboardDownloadExtensions.Contains(qExt))
+                return true;
+        }
+
+        var pathPart = uri.AbsolutePath.TrimEnd('/');
+        var segment = Path.GetFileName(SafeUnescape(pathPart));
+        if (!string.IsNullOrWhiteSpace(segment))
+        {
+            var pExt = Path.GetExtension(segment);
+            if (!string.IsNullOrEmpty(pExt) && ClipboardDownloadExtensions.Contains(pExt))
+                return true;
+        }
+
+        return false;
+    }
 
     public static string ExtractFileName(
         string url,
@@ -376,11 +431,14 @@ public sealed class DownloadEngine
         return string.IsNullOrWhiteSpace(result) ? "download.bin" : result;
     }
 
-    public static string EnsureUniqueFileName(string directory, string fileName)
+    public static string EnsureUniqueFileName(
+        string directory,
+        string fileName,
+        Func<string, bool>? isPathOccupied = null)
     {
         var candidate = SanitizeFileName(fileName);
         var fullPath = Path.Combine(directory, candidate);
-        if (!File.Exists(fullPath))
+        if (!IsFilePathTaken(fullPath, isPathOccupied))
             return candidate;
 
         var baseName = Path.GetFileNameWithoutExtension(candidate);
@@ -388,10 +446,34 @@ public sealed class DownloadEngine
         for (int i = 1; i < 10000; i++)
         {
             var numbered = $"{baseName} ({i}){ext}";
-            if (!File.Exists(Path.Combine(directory, numbered)))
+            var numberedPath = Path.Combine(directory, numbered);
+            if (!IsFilePathTaken(numberedPath, isPathOccupied))
                 return numbered;
         }
         return $"{baseName}_{Guid.NewGuid():N}{ext}";
+    }
+
+    private static bool IsFilePathTaken(string fullPath, Func<string, bool>? isPathOccupied) =>
+        File.Exists(fullPath) ||
+        File.Exists(fullPath + ".fastdm") ||
+        (isPathOccupied?.Invoke(fullPath) == true);
+
+    private static bool IsPathReservedByOtherLocked(string normalizedPath, string taskId) =>
+        ActivePathReservations.TryGetValue(normalizedPath, out var ownerId) &&
+        !string.Equals(ownerId, taskId, StringComparison.Ordinal);
+
+    private static void ReleasePathReservation(string? normalizedPath, string taskId)
+    {
+        if (string.IsNullOrEmpty(normalizedPath))
+            return;
+        lock (PathReservationLock)
+        {
+            if (ActivePathReservations.TryGetValue(normalizedPath, out var ownerId) &&
+                string.Equals(ownerId, taskId, StringComparison.Ordinal))
+            {
+                ActivePathReservations.Remove(normalizedPath);
+            }
+        }
     }
 
     private static HttpRequestMessage BuildRequest(
@@ -399,7 +481,8 @@ public sealed class DownloadEngine
         string url,
         Dictionary<string, string>? extraHeaders,
         long? rangeStart = null,
-        long? rangeEnd = null)
+        long? rangeEnd = null,
+        string? ifRange = null)
     {
         var req = new HttpRequestMessage(method, url);
         req.Headers.TryAddWithoutValidation("User-Agent", DefaultUserAgent);
@@ -410,7 +493,8 @@ public sealed class DownloadEngine
             {
                 if (string.IsNullOrWhiteSpace(k) || string.IsNullOrWhiteSpace(v))
                     continue;
-                if (k.Equals("Range", StringComparison.OrdinalIgnoreCase))
+                if (k.Equals("Range", StringComparison.OrdinalIgnoreCase) ||
+                    k.Equals("If-Range", StringComparison.OrdinalIgnoreCase))
                     continue;
                 req.Headers.Remove(k);
                 req.Headers.TryAddWithoutValidation(k, v);
@@ -422,9 +506,84 @@ public sealed class DownloadEngine
             req.Headers.Range = rangeEnd.HasValue
                 ? new RangeHeaderValue(rangeStart.Value, rangeEnd.Value)
                 : new RangeHeaderValue(rangeStart.Value, null);
+
+            if (!string.IsNullOrWhiteSpace(ifRange))
+                req.Headers.TryAddWithoutValidation("If-Range", ifRange);
         }
 
         return req;
+    }
+
+    public static string? SelectIfRangeValidator(string? etag, string? lastModified)
+    {
+        if (!string.IsNullOrWhiteSpace(etag))
+        {
+            var trimmed = etag.Trim();
+            // RFC 9110: If-Range 仅支持强 ETag，弱 ETag (W/"...") 回退使用 Last-Modified
+            if (!trimmed.StartsWith("W/", StringComparison.OrdinalIgnoreCase))
+                return trimmed;
+        }
+        if (!string.IsNullOrWhiteSpace(lastModified))
+            return lastModified.Trim();
+        return null;
+    }
+
+    public static TimeSpan? ParseRetryAfterDelay(HttpResponseMessage resp, TimeSpan? maxDelay = null)
+    {
+        var retryAfter = resp.Headers.RetryAfter;
+        if (retryAfter is null)
+            return null;
+
+        TimeSpan? raw = null;
+        if (retryAfter.Delta.HasValue)
+            raw = retryAfter.Delta.Value;
+        else if (retryAfter.Date.HasValue)
+            raw = retryAfter.Date.Value - DateTimeOffset.UtcNow;
+
+        if (!raw.HasValue)
+            return null;
+
+        var cap = maxDelay ?? TimeSpan.FromSeconds(30);
+        double ms = Math.Clamp(raw.Value.TotalMilliseconds, 100.0, cap.TotalMilliseconds);
+        return TimeSpan.FromMilliseconds(ms);
+    }
+
+    private static Exception CreateHttpStatusException(
+        HttpResponseMessage resp,
+        bool expectPartialContent,
+        bool sentIfRange)
+    {
+        int code = (int)resp.StatusCode;
+
+        if (expectPartialContent && sentIfRange && resp.StatusCode == HttpStatusCode.OK)
+        {
+            return new NonRetryableDownloadException(
+                "远端文件在下载期间已更新 (If-Range 校验未通过)，请重新下载");
+        }
+
+        if (resp.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
+        {
+            var retryAfter = ParseRetryAfterDelay(resp);
+            return new RetryableHttpException($"服务器限流或暂不可用 (HTTP {code})", retryAfter);
+        }
+
+        if (code is >= 400 and < 500 && resp.StatusCode != HttpStatusCode.RequestTimeout)
+        {
+            string msg = resp.StatusCode switch
+            {
+                HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden =>
+                    $"访问被拒绝 (HTTP {code})，链接或 Cookie 可能已过期，可尝试刷新下载地址",
+                HttpStatusCode.NotFound => "目标文件不存在 (HTTP 404)",
+                HttpStatusCode.Gone => "下载资源已永久失效 (HTTP 410)",
+                HttpStatusCode.RequestedRangeNotSatisfiable => "请求的分块范围无效 (HTTP 416)，远端文件大小可能已变化",
+                _ => $"服务器返回不可重试错误 (HTTP {code})"
+            };
+            return new NonRetryableDownloadException(msg);
+        }
+
+        return new IOException(expectPartialContent
+            ? $"服务器未返回 206 Partial Content (状态码: {code})"
+            : $"HTTP 请求失败 (状态码: {code})");
     }
 
     public async Task<ProbeResult> ProbeAsync(
@@ -538,6 +697,7 @@ public sealed class DownloadEngine
 
         Directory.CreateDirectory(task.SaveDirectory);
 
+        string? reservedPath = null;
         bool canResumeExisting =
             probe.SupportsRange &&
             probe.TotalSize > 0 &&
@@ -548,31 +708,71 @@ public sealed class DownloadEngine
             (string.IsNullOrEmpty(task.ETag) || string.IsNullOrEmpty(probe.ETag) || task.ETag == probe.ETag) &&
             ValidateChunks(task.Chunks, probe.TotalSize);
 
-        // 只有在非续传状态下，且未指定自定义文件名时，才用探测到的真实文件名（含 Content-Disposition / 重定向 / MIME）覆盖临时预览名
-        if (!canResumeExisting)
+        // 原子分配并占位目标路径，避免并发同名任务同时写入同一个 .fastdm 临时文件
+        lock (PathReservationLock)
         {
-            string resolvedName = (string.IsNullOrWhiteSpace(task.FileName) || task.AutoDetectFileName)
-                ? probe.FileName
-                : SanitizeFileName(task.FileName);
-
-            // 若启用“按分类自动分文件夹保存”，根据真实文件名归档到对应子目录
-            if (task.OrganizeByCategory)
+            if (canResumeExisting)
             {
-                var catFolder = DownloadTaskItem.ClassifyCategory(resolvedName).ToString();
-                var currentLeaf = Path.GetFileName(task.SaveDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-                if (!string.Equals(currentLeaf, catFolder, StringComparison.OrdinalIgnoreCase))
-                    task.SaveDirectory = Path.Combine(task.SaveDirectory, catFolder);
-                Directory.CreateDirectory(task.SaveDirectory);
-                task.OrganizeByCategory = false;
+                var resumePath = Path.GetFullPath(task.FullPath);
+                if (!IsPathReservedByOtherLocked(resumePath, task.Id))
+                {
+                    ActivePathReservations[resumePath] = task.Id;
+                    reservedPath = resumePath;
+                }
+                else
+                {
+                    canResumeExisting = false;
+                }
             }
 
-            if (string.IsNullOrWhiteSpace(task.FileName) || task.AutoDetectFileName)
+            if (!canResumeExisting)
             {
-                task.FileName = EnsureUniqueFileName(task.SaveDirectory, resolvedName);
-                task.AutoDetectFileName = false;
-                onProgress?.Invoke(task);
+                bool autoName = string.IsNullOrWhiteSpace(task.FileName) || task.AutoDetectFileName;
+                string resolvedName = autoName
+                    ? probe.FileName
+                    : SanitizeFileName(task.FileName);
+
+                // 若启用“按分类自动分文件夹保存”，根据真实文件名归档到对应子目录
+                if (task.OrganizeByCategory)
+                {
+                    var catFolder = DownloadTaskItem.ClassifyCategory(resolvedName).ToString();
+                    var currentLeaf = Path.GetFileName(task.SaveDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                    if (!string.Equals(currentLeaf, catFolder, StringComparison.OrdinalIgnoreCase))
+                        task.SaveDirectory = Path.Combine(task.SaveDirectory, catFolder);
+                    Directory.CreateDirectory(task.SaveDirectory);
+                    task.OrganizeByCategory = false;
+                }
+
+                bool IsOccupied(string p)
+                {
+                    var norm = Path.GetFullPath(p);
+                    return IsPathReservedByOtherLocked(norm, task.Id) ||
+                           (options.IsPathOccupiedByOtherTask?.Invoke(norm, task.Id) == true);
+                }
+
+                var candidateFullPath = Path.GetFullPath(Path.Combine(task.SaveDirectory, resolvedName));
+                bool hasConflict = File.Exists(candidateFullPath) ||
+                                   IsOccupied(candidateFullPath) ||
+                                   (autoName && IsFilePathTaken(candidateFullPath, IsOccupied));
+
+                if (autoName || hasConflict)
+                {
+                    task.FileName = EnsureUniqueFileName(task.SaveDirectory, resolvedName, IsOccupied);
+                    task.AutoDetectFileName = false;
+                }
+                else if (!string.Equals(task.FileName, resolvedName, StringComparison.Ordinal))
+                {
+                    task.FileName = resolvedName;
+                }
+
+                reservedPath = Path.GetFullPath(task.FullPath);
+                ActivePathReservations[reservedPath] = task.Id;
             }
         }
+
+        try
+        {
+        onProgress?.Invoke(task);
 
         task.TotalSize = probe.TotalSize;
         task.SupportsRange = probe.SupportsRange;
@@ -751,34 +951,55 @@ public sealed class DownloadEngine
                     }
                 }
 
+                string? ifRange = SelectIfRangeValidator(probe.ETag, probe.LastModified);
+                using var workersCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                Exception? firstFatalError = null;
+
                 var workers = Enumerable.Range(0, workerCount).Select(_ => Task.Run(async () =>
                 {
-                    while (true)
+                    try
                     {
-                        ct.ThrowIfCancellationRequested();
-                        var chunk = TryDequeueOrSteal();
-                        if (chunk is null)
-                            break;
+                        while (true)
+                        {
+                            workersCts.Token.ThrowIfCancellationRequested();
+                            var chunk = TryDequeueOrSteal();
+                            if (chunk is null)
+                                break;
 
-                        await DownloadChunkAsync(
-                            client,
-                            probe.FinalUrl,
-                            task,
-                            chunk,
-                            chunkLock,
-                            fileHandle,
-                            options,
-                            n =>
-                            {
-                                Interlocked.Add(ref totalDownloaded, n);
-                                Interlocked.Add(ref sessionDownloaded, n);
-                            },
-                            onLog,
-                            ct);
+                            await DownloadChunkAsync(
+                                client,
+                                probe.FinalUrl,
+                                task,
+                                chunk,
+                                chunkLock,
+                                fileHandle,
+                                ifRange,
+                                options,
+                                n =>
+                                {
+                                    Interlocked.Add(ref totalDownloaded, n);
+                                    Interlocked.Add(ref sessionDownloaded, n);
+                                },
+                                onLog,
+                                workersCts.Token);
+                        }
                     }
-                }, ct)).ToArray();
+                    catch (NonRetryableDownloadException ex)
+                    {
+                        Interlocked.CompareExchange(ref firstFatalError, ex, null);
+                        workersCts.Cancel();
+                        throw;
+                    }
+                }, workersCts.Token)).ToArray();
 
-                await Task.WhenAll(workers);
+                try
+                {
+                    await Task.WhenAll(workers);
+                }
+                catch when (firstFatalError is not null && !ct.IsCancellationRequested)
+                {
+                    throw firstFatalError;
+                }
                 lock (chunkLock)
                 {
                     task.Chunks.Sort((a, b) => a.Start.CompareTo(b.Start));
@@ -860,6 +1081,11 @@ public sealed class DownloadEngine
             onLog?.Invoke($"[{task.FileName}] 下载失败: {ex.Message}");
             throw;
         }
+        }
+        finally
+        {
+            ReleasePathReservation(reservedPath, task.Id);
+        }
     }
 
     private static async Task DownloadChunkAsync(
@@ -869,6 +1095,7 @@ public sealed class DownloadEngine
         ChunkState chunk,
         object chunkLock,
         SafeFileHandle fileHandle,
+        string? ifRange,
         EngineOptions options,
         Action<int> onBytesWritten,
         Action<string>? onLog,
@@ -876,6 +1103,7 @@ public sealed class DownloadEngine
     {
         int attempt = 0;
         byte[] buffer = ArrayPool<byte>.Shared.Rent(options.BufferSize);
+        var readTimeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
         try
         {
             while (!chunk.IsCompleted)
@@ -885,7 +1113,7 @@ public sealed class DownloadEngine
                 {
                     chunk.Status = attempt == 0 ? "下载中" : $"重连中({attempt})";
                     using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    reqCts.CancelAfter(TimeSpan.FromSeconds(options.TimeoutSeconds));
+                    reqCts.CancelAfter(readTimeout);
 
                     long reqStart;
                     long reqEnd;
@@ -900,44 +1128,44 @@ public sealed class DownloadEngine
                         return;
                     }
 
-                    using var req = BuildRequest(HttpMethod.Get, url, task.ExtraHeaders, reqStart, reqEnd);
+                    using var req = BuildRequest(HttpMethod.Get, url, task.ExtraHeaders, reqStart, reqEnd, ifRange);
                     using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, reqCts.Token);
 
                     if (resp.StatusCode != HttpStatusCode.PartialContent)
-                        throw new IOException($"服务器未返回 206 Partial Content (状态码: {(int)resp.StatusCode})");
+                        throw CreateHttpStatusException(resp, expectPartialContent: true, sentIfRange: !string.IsNullOrWhiteSpace(ifRange));
 
                     await using var stream = await resp.Content.ReadAsStreamAsync(reqCts.Token);
+                    using var readTimeoutCts = new CancellationTokenSource();
+                    using var cancelReg = ct.UnsafeRegister(static s => ((CancellationTokenSource)s!).Cancel(), readTimeoutCts);
+
                     while (true)
                     {
                         ct.ThrowIfCancellationRequested();
-                        long cur;
-                        long end;
-                        lock (chunkLock)
-                        {
-                            cur = chunk.Current;
-                            end = chunk.End;
-                        }
+                        long cur = chunk.Current;
+                        long end = chunk.End;
                         if (cur > end)
                             break;
 
-                        int toRead = (int)Math.Min(buffer.Length, end - cur + 1);
+                        int readCap = options.BandwidthLimiter?.GetRecommendedReadSize(buffer.Length) ?? buffer.Length;
+                        int toRead = (int)Math.Min(readCap, end - cur + 1);
 
-                        using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                        readCts.CancelAfter(TimeSpan.FromSeconds(options.TimeoutSeconds));
-
-                        int read = await stream.ReadAsync(buffer.AsMemory(0, toRead), readCts.Token);
+                        readTimeoutCts.CancelAfter(readTimeout);
+                        int read;
+                        try
+                        {
+                            read = await stream.ReadAsync(buffer.AsMemory(0, toRead), readTimeoutCts.Token);
+                        }
+                        finally
+                        {
+                            readTimeoutCts.CancelAfter(Timeout.InfiniteTimeSpan);
+                        }
                         if (read == 0)
                             break;
 
-                        int actualWrite;
-                        lock (chunkLock)
-                        {
-                            long latestEnd = chunk.End;
-                            if (cur > latestEnd)
-                                break;
-                            actualWrite = (int)Math.Min(read, latestEnd - cur + 1);
-                        }
-
+                        long latestEnd = chunk.End;
+                        if (cur > latestEnd)
+                            break;
+                        int actualWrite = (int)Math.Min(read, latestEnd - cur + 1);
                         if (actualWrite <= 0)
                             break;
 
@@ -961,6 +1189,11 @@ public sealed class DownloadEngine
                     chunk.Status = "已暂停";
                     throw;
                 }
+                catch (NonRetryableDownloadException)
+                {
+                    chunk.Status = "失败";
+                    throw;
+                }
                 catch (Exception ex)
                 {
                     attempt++;
@@ -970,12 +1203,14 @@ public sealed class DownloadEngine
                         throw;
                     }
 
-                    var delaySec = Math.Min(1.5 * attempt, 6.0);
+                    var delay = ex is RetryableHttpException { RetryAfter: TimeSpan ra }
+                        ? ra
+                        : TimeSpan.FromSeconds(Math.Min(1.5 * attempt, 6.0));
                     chunk.Status = $"重连({attempt}/{options.MaxRetries})";
                     task.Status = DownloadStatus.Reconnecting;
                     task.StatusMessage = $"分块 #{chunk.Index + 1} 重连中 ({attempt}/{options.MaxRetries})";
-                    onLog?.Invoke($"[{task.FileName}] 分块 #{chunk.Index + 1} 断开 ({ex.Message})，{delaySec:F1}s 后从字节 {chunk.Current} 重连...");
-                    await Task.Delay(TimeSpan.FromSeconds(delaySec), ct);
+                    onLog?.Invoke($"[{task.FileName}] 分块 #{chunk.Index + 1} 断开 ({ex.Message})，{delay.TotalSeconds:F1}s 后从字节 {chunk.Current} 重连...");
+                    await Task.Delay(delay, ct);
                     task.Status = DownloadStatus.Downloading;
                     task.StatusMessage = string.Empty;
                 }
@@ -999,6 +1234,7 @@ public sealed class DownloadEngine
     {
         int attempt = 0;
         byte[] buffer = ArrayPool<byte>.Shared.Rent(options.BufferSize);
+        var readTimeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
         try
         {
             while (true)
@@ -1007,11 +1243,17 @@ public sealed class DownloadEngine
                 try
                 {
                     onResetBytes();
+                    using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    reqCts.CancelAfter(readTimeout);
                     using var req = BuildRequest(HttpMethod.Get, url, task.ExtraHeaders);
-                    using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-                    resp.EnsureSuccessStatusCode();
+                    using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, reqCts.Token);
+                    if (!resp.IsSuccessStatusCode)
+                        throw CreateHttpStatusException(resp, expectPartialContent: false, sentIfRange: false);
 
-                    await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+                    await using var stream = await resp.Content.ReadAsStreamAsync(reqCts.Token);
+                    using var readTimeoutCts = new CancellationTokenSource();
+                    using var cancelReg = ct.UnsafeRegister(static s => ((CancellationTokenSource)s!).Cancel(), readTimeoutCts);
+
                     await using var fs = new FileStream(
                         task.TempPath,
                         FileMode.Create,
@@ -1024,9 +1266,17 @@ public sealed class DownloadEngine
                     while (true)
                     {
                         ct.ThrowIfCancellationRequested();
-                        using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                        readCts.CancelAfter(TimeSpan.FromSeconds(options.TimeoutSeconds));
-                        int read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), readCts.Token);
+                        int readCap = options.BandwidthLimiter?.GetRecommendedReadSize(buffer.Length) ?? buffer.Length;
+                        readTimeoutCts.CancelAfter(readTimeout);
+                        int read;
+                        try
+                        {
+                            read = await stream.ReadAsync(buffer.AsMemory(0, readCap), readTimeoutCts.Token);
+                        }
+                        finally
+                        {
+                            readTimeoutCts.CancelAfter(Timeout.InfiniteTimeSpan);
+                        }
                         if (read == 0)
                             break;
                         await fs.WriteAsync(buffer.AsMemory(0, read), ct);
@@ -1047,14 +1297,20 @@ public sealed class DownloadEngine
                 {
                     throw;
                 }
+                catch (NonRetryableDownloadException)
+                {
+                    throw;
+                }
                 catch (Exception ex)
                 {
                     attempt++;
                     if (attempt > options.MaxRetries)
                         throw;
-                    var delaySec = Math.Min(1.5 * attempt, 6.0);
-                    onLog?.Invoke($"[{task.FileName}] 连接断开 ({ex.Message})，{delaySec:F1}s 后重试 ({attempt}/{options.MaxRetries})...");
-                    await Task.Delay(TimeSpan.FromSeconds(delaySec), ct);
+                    var delay = ex is RetryableHttpException { RetryAfter: TimeSpan ra }
+                        ? ra
+                        : TimeSpan.FromSeconds(Math.Min(1.5 * attempt, 6.0));
+                    onLog?.Invoke($"[{task.FileName}] 连接断开 ({ex.Message})，{delay.TotalSeconds:F1}s 后重试 ({attempt}/{options.MaxRetries})...");
+                    await Task.Delay(delay, ct);
                 }
             }
         }
